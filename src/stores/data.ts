@@ -1,0 +1,341 @@
+import { defineStore } from 'pinia'
+import { ref } from 'vue'
+import type { ElectricalData, ParsedPdo, CableInfo, SourceInfo, PacketItem } from '@/types'
+
+/** 电气数据零值 */
+const ZERO_ELECTRICAL: ElectricalData = { voltage: 0, current: 0, power: 0, cc1: 0, cc2: 0, d_plus: 0, d_minus: 0 }
+
+/** 数据线信息默认值 */
+const DEFAULT_CABLE_INFO: CableInfo = {
+  vid: '--', pid: '--', hw_version: '--', fw_version: '--',
+  cable_type: '--', latency: '--', max_voltage: '--', resistance: '--',
+  input_current: '--', speed: '--', power: '--', length: '--',
+}
+
+/** 充电头信息默认值 */
+const DEFAULT_SOURCE_INFO: SourceInfo = {
+  vid: '--', pid: '--', hw_version: '--', fw_version: '--',
+  product_type: '--', speed: '--', power: '--',
+}
+
+/**
+ * 核心数据存储
+ * 负责：电气数据、图表数据、录制状态、PDO 信息、数据线/充电头信息
+ */
+export const useDataStore = defineStore('data', () => {
+  // ===== 电气数据 =====
+  const electrical = ref<ElectricalData>({
+    voltage: 0, current: 0, power: 0,
+    cc1: 0, cc2: 0, d_plus: 0, d_minus: 0,
+  })
+
+  // ===== 协议信息 =====
+  const handshakeMode = ref<string>('--')
+  const specRev = ref<string>('--')
+  const packetCount = ref(0)
+  const pdos = ref<ParsedPdo[]>([])
+  const activePdo = ref<string>('--')
+  const activePdoIndex = ref<number | null>(null)
+  const packets = ref<PacketItem[]>([])
+
+  // ===== 设备信息 =====
+  const cableInfo = ref<CableInfo>({ ...DEFAULT_CABLE_INFO })
+  const sourceInfo = ref<SourceInfo>({ ...DEFAULT_SOURCE_INFO })
+
+  // ===== 图表数据 =====
+  const chartVoltage = ref<number[]>([])
+  const chartCurrent = ref<number[]>([])
+  const chartPower = ref<number[]>([])
+  const chartLabels = ref<string[]>([])
+  const chartStartTime = ref<number | null>(null)
+
+  // 平滑值（用于实时数据显示）
+  const smoothedVoltage = ref<number | null>(null)
+  const smoothedCurrent = ref<number | null>(null)
+  const smoothedPower = ref<number | null>(null)
+  const recordingPaused = ref(false)
+
+  // ===== 图表系列显隐 =====
+  const showVoltage = ref(true)
+  const showCurrent = ref(true)
+  const showPower = ref(true)
+
+  // ===== 录制状态 =====
+  const isRecording = ref(false)
+  const manualRecording = ref(false)
+  const userPaused = ref(false)
+  const pauseCountdown = ref(0)
+  let pauseCountdownTimer: ReturnType<typeof setInterval> | null = null
+
+  // ----- 录制控制 -----
+
+  /** 开始手动录制 */
+  function startRecording() {
+    isRecording.value = true
+    manualRecording.value = true
+    userPaused.value = false
+  }
+
+  /** 停止录制 */
+  function stopRecording() {
+    isRecording.value = false
+    manualRecording.value = false
+    userPaused.value = true
+  }
+
+  /** 恢复自动录制逻辑 */
+  function resumeRecording() {
+    userPaused.value = false
+  }
+
+  // ----- 电气数据更新 -----
+
+  /** 更新当前电气数据 */
+  function updateElectrical(data: ElectricalData) {
+    electrical.value = data
+  }
+
+  // ----- 图表数据管理 -----
+
+  /**
+   * 指数移动平均平滑
+   * @param prev 上一次平滑值
+   * @param next 新的原始值
+   * @returns 平滑后的值（系数 0.35）
+   */
+  function smoothValue(prev: number | null, next: number): number {
+    if (prev === null) return next
+    return prev + (next - prev) * 0.35
+  }
+
+  /** 清除暂停倒计时 */
+  function clearPauseCountdown() {
+    if (pauseCountdownTimer) {
+      clearInterval(pauseCountdownTimer)
+      pauseCountdownTimer = null
+    }
+    pauseCountdown.value = 0
+  }
+
+  /**
+   * 根据电流阈值更新录制状态
+   * @returns true=可录制, false=应暂停
+   */
+  function updateRecordingState(
+    data: ElectricalData | null = null,
+    pauseThreshold = 0,
+    startThreshold = 0,
+    delaySeconds = 0
+  ): boolean {
+    const source = data ?? electrical.value
+
+    // 电流高于恢复阈值 → 取消暂停，恢复录制
+    if (startThreshold > 0 && source.current >= startThreshold) {
+      recordingPaused.value = false
+      clearPauseCountdown()
+      return true
+    }
+
+    // 电流低于暂停阈值
+    if (pauseThreshold > 0 && source.current < pauseThreshold) {
+      // 首次触发时启动延迟倒计时
+      if (delaySeconds > 0 && pauseCountdown.value === 0 && !recordingPaused.value && isRecording.value) {
+        pauseCountdown.value = delaySeconds
+        if (pauseCountdownTimer) clearInterval(pauseCountdownTimer)
+        pauseCountdownTimer = setInterval(() => {
+          pauseCountdown.value--
+          if (pauseCountdown.value <= 0) {
+            clearPauseCountdown()
+            recordingPaused.value = true
+          }
+        }, 1000)
+        return true
+      }
+      // 倒计时结束或无延迟 → 暂停
+      if (delaySeconds === 0 || pauseCountdown.value <= 0) {
+        recordingPaused.value = true
+        return false
+      }
+      // 倒计时中 → 继续录制
+      return true
+    }
+
+    // 介于两个阈值之间 → 保持当前状态
+    return !recordingPaused.value
+  }
+
+  /**
+   * 添加一个图表数据点
+   * @param data 电气数据（默认使用当前值）
+   * @param pauseThreshold 低于此电流暂停录制
+   * @param startThreshold 高于此电流恢复录制
+   * @param mode 'auto'=自动模式, 'manual'=手动模式
+   * @param delaySeconds 暂停前的延迟秒数
+   */
+  function addChartPoint(
+    data: ElectricalData | null = null,
+    pauseThreshold = 0,
+    startThreshold = 0,
+    mode: 'auto' | 'manual' = 'auto',
+    delaySeconds = 0
+  ) {
+    const source = data ?? electrical.value
+
+    // 手动模式：仅在手动录制时记录
+    if (mode === 'manual') {
+      if (!manualRecording.value) {
+        isRecording.value = false
+        return
+      }
+      isRecording.value = true
+    }
+
+    // 自动模式：用户手动暂停后不记录，否则基于阈值判断
+    if (mode === 'auto') {
+      if (userPaused.value) {
+        isRecording.value = false
+        return
+      }
+      const canRecord = updateRecordingState(source, pauseThreshold, startThreshold, delaySeconds)
+      if (!canRecord) {
+        isRecording.value = false
+        clearPauseCountdown()
+        electrical.value = { ...electrical.value, ...ZERO_ELECTRICAL }
+        return
+      }
+      // 倒计时中且电流低于阈值 → 显示零值
+      if (pauseCountdown.value > 0 && source.current < pauseThreshold) {
+        electrical.value = { ...electrical.value, ...ZERO_ELECTRICAL }
+      }
+    }
+    isRecording.value = true
+
+    // 计算经过时间并添加平滑数据点
+    const now = Date.now()
+    if (chartStartTime.value === null) {
+      chartStartTime.value = now
+    }
+    const elapsed = ((now - chartStartTime.value) / 1000).toFixed(1)
+    const voltage = smoothValue(smoothedVoltage.value, source.voltage)
+    const current = smoothValue(smoothedCurrent.value, source.current)
+    const power = smoothValue(smoothedPower.value, source.power)
+
+    smoothedVoltage.value = voltage
+    smoothedCurrent.value = current
+    smoothedPower.value = power
+
+    chartVoltage.value.push(voltage)
+    chartCurrent.value.push(current)
+    chartPower.value.push(power)
+    chartLabels.value.push(`${elapsed}s`)
+  }
+
+  // ----- 信息设置器 -----
+
+  function setHandshake(mode: string) { handshakeMode.value = mode }
+  function setSpecRev(rev: string) { specRev.value = rev }
+  function setPdos(list: ParsedPdo[]) { pdos.value = list }
+  function setActivePdo(value: string) { activePdo.value = value }
+  function setActivePdoIndex(value: number | null) { activePdoIndex.value = value }
+  function setCableInfo(info: CableInfo) { cableInfo.value = info }
+  function setSourceInfo(info: SourceInfo) { sourceInfo.value = info }
+  function setPackets(list: PacketItem[]) { packets.value = list; packetCount.value = list.length }
+
+  // ----- 重置方法 -----
+
+  /** 重置图表数据（保留其他数据） */
+  function resetChart() {
+    chartVoltage.value = []
+    chartCurrent.value = []
+    chartPower.value = []
+    chartLabels.value = []
+    chartStartTime.value = null
+    smoothedVoltage.value = null
+    smoothedCurrent.value = null
+    smoothedPower.value = null
+    recordingPaused.value = false
+    clearPauseCountdown()
+  }
+
+  /** 重置所有卡片信息（保留图表和 PDO 包数据） */
+  function resetCards() {
+    electrical.value = { ...ZERO_ELECTRICAL }
+    handshakeMode.value = '--'
+    specRev.value = '--'
+    packetCount.value = 0
+    pdos.value = []
+    activePdo.value = '--'
+    activePdoIndex.value = null
+    packets.value = []
+    cableInfo.value = { ...DEFAULT_CABLE_INFO }
+    sourceInfo.value = { ...DEFAULT_SOURCE_INFO }
+  }
+
+  // ----- 图表系列切换 -----
+
+  function toggleVoltage() { showVoltage.value = !showVoltage.value }
+  function toggleCurrent() { showCurrent.value = !showCurrent.value }
+  function togglePower() { showPower.value = !showPower.value }
+
+  /** 主页清除：重置图表和所有卡片，保留 PDO 页面数据 */
+  function resetHome() {
+    resetChart()
+    electrical.value = { ...ZERO_ELECTRICAL }
+    handshakeMode.value = '--'
+    specRev.value = '--'
+    packetCount.value = 0
+    cableInfo.value = { ...DEFAULT_CABLE_INFO }
+    sourceInfo.value = { ...DEFAULT_SOURCE_INFO }
+    showVoltage.value = true
+    showCurrent.value = true
+    showPower.value = true
+  }
+
+  /** 断开连接时重置：仅清电气数据和录制状态，保留 PDO/数据线/充电头信息 */
+  function resetLive() {
+    electrical.value = { ...ZERO_ELECTRICAL }
+    isRecording.value = false
+    manualRecording.value = false
+    userPaused.value = false
+    clearPauseCountdown()
+    recordingPaused.value = false
+  }
+
+  /** 重置 PDO 数据（PDO 页面清除使用，不影响主页图表和电气数据） */
+  function resetPdos() {
+    pdos.value = []
+    activePdo.value = '--'
+    activePdoIndex.value = null
+  }
+
+  /** 完全重置所有数据 */
+  function reset() {
+    electrical.value = { ...ZERO_ELECTRICAL }
+    handshakeMode.value = '--'
+    specRev.value = '--'
+    packetCount.value = 0
+    pdos.value = []
+    activePdo.value = '--'
+    activePdoIndex.value = null
+    packets.value = []
+    cableInfo.value = { ...DEFAULT_CABLE_INFO }
+    sourceInfo.value = { ...DEFAULT_SOURCE_INFO }
+    isRecording.value = false
+    manualRecording.value = false
+    userPaused.value = false
+    clearPauseCountdown()
+    resetChart()
+  }
+
+  return {
+    // 状态
+    electrical, handshakeMode, specRev, packetCount, pdos, activePdo, activePdoIndex, packets, cableInfo, sourceInfo,
+    chartVoltage, chartCurrent, chartPower, chartLabels, recordingPaused, isRecording, manualRecording, userPaused, pauseCountdown,
+    showVoltage, showCurrent, showPower,
+    // 方法
+    updateElectrical, addChartPoint, setHandshake, setSpecRev, setPdos, setActivePdo, setActivePdoIndex, setPackets, setCableInfo, setSourceInfo,
+    resetChart, resetCards, resetHome, resetLive, resetPdos, reset,
+    startRecording, stopRecording, resumeRecording,
+    toggleVoltage, toggleCurrent, togglePower,
+  }
+})

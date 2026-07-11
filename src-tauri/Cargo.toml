@@ -1,0 +1,27 @@
+[package]
+name = "k2-tool"
+version = "2.0.0"
+description = "WITRN K2 USB Tester Tool"
+authors = ["you"]
+edition = "2021"
+
+[lib]
+name = "k2_tool_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["devtools"] }
+tauri-plugin-fs = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-store = "2"
+tauri-plugin-window-state = "2"
+serde = { version = "1", features = ["derive"] }
+byteorder = "1"
+hidapi = "2"
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
