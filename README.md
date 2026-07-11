@@ -1,12 +1,31 @@
-# 维简 K2 第三方上位机
+# WITRN K2 Tool
 
-这是一个专为维简 (WITRN) K2 USB 测试仪开发的第三方上位机工具。
+USB PD 协议分析工具，适配 WITRN K2 USB 测试仪。
 
-### 📌 特别鸣谢
-本项目在开发过程中参考了以下项目：
-- LineResistanceHost_WinUI: https://github.com/RyuhungLiu/LineResistanceHost_WinUI
-- K2 在线工具: https://k2.170721.xyz/
+## 功能
 
+- 实时电压/电流/功率监控与图表
+- USB PD 报文解析（Source_Capabilities、Request、VDM 等）
+- PDO 档位信息可视化
+- EPR PPS/AVS 支持
+- 线缆信息识别
+- 数据录制与 CSV 导入/导出
 
-### ⚠️ 免责声明
-本工具为第三方开源项目，非官方提供。操作时请务必谨慎，作者不对任何硬件损坏负责。
+## 技术栈
+
+- 前端：Vue 3 + TypeScript + ECharts + Pinia
+- 后端：Rust + Tauri 2
+- USB HID 通信
+
+## 开发
+
+```bash
+npm install
+npm run tauri dev
+```
+
+## 构建
+
+```bash
+npm run tauri build
+```
