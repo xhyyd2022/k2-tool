@@ -1,6 +1,6 @@
 # WITRN K2 Tool
 
-USB PD 协议分析工具，适配 WITRN K2 USB 测试仪。
+WITRN K2 上位机 — USB PD 协议嗅探与电气数据采集工具。
 
 ## 功能
 
@@ -24,8 +24,7 @@ npm install
 npm run tauri dev
 ```
 
-## 构建
+## 参考项目
 
-```bash
-npm run tauri build
-```
+- [PD Sniffer](https://k2.170721.xyz/) — 前端界面参考
+- [LineResistanceHost_WinUI](https://github.com/RyuhungLiu/LineResistanceHost_WinUI) — C# WinUI 线阻测试上位机
