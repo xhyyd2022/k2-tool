@@ -24,11 +24,30 @@ export function useExport() {
     return lines.join('\n')
   }
 
-  function buildElectricalCsv(data: { time: string; voltage: number; current: number; power: number; cc1: number; cc2: number; d_plus: number; d_minus: number }[]): string {
-    const lines = ['Time,Voltage,Current,Power,CC1,CC2,D+,D-']
-    for (const d of data) {
-      // 官方格式电流带负号，兼容 K2 上位机
-      lines.push(`${d.time},${d.voltage.toFixed(4)},${(-d.current).toFixed(4)},${d.power.toFixed(4)},${d.cc1.toFixed(1)},${d.cc2.toFixed(1)},${d.d_plus.toFixed(4)},${d.d_minus.toFixed(4)}`)
+  /**
+   * 构建电气数据 CSV（K2 官方格式）
+   * 格式: SUM / TotalTime / SampTime / DateTime / 表头 / 数据行
+   * 电流带负号，时间格式 ="...", 从 00:00:00.000 开始每秒递增
+   */
+  function buildElectricalCsv(data: { voltage: number; current: number; power: number }[]): string {
+    const lines: string[] = []
+    const totalSec = data.length - 1
+    const now = new Date()
+    const dateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`
+
+    lines.push(`SUM,${data.length}`)
+    lines.push(`TotalTime,="00:00:${String(totalSec).padStart(2, '0')}.000"`)
+    lines.push('SampTime(ms),1000')
+    lines.push(`DateTime,${dateStr}`)
+    lines.push('')
+    lines.push('Time(D.hh:mm:ss.ms),Voltage(V),Current(A),Power(W),')
+
+    for (let i = 0; i < data.length; i++) {
+      const d = data[i]
+      const min = Math.floor(i / 60)
+      const sec = i % 60
+      const time = `="00:${String(min).padStart(2, '0')}:${String(sec).padStart(2, '0')}.000"`
+      lines.push(`${time},${d.voltage.toFixed(4)},${(-d.current).toFixed(4)},${d.power.toFixed(4)},`)
     }
     return lines.join('\n')
   }
@@ -53,11 +72,19 @@ export function useExport() {
     await exportData(buildPdLogCsv(packets), 'pd_logs')
   }
 
+  /** 导出全部图表电气数据（K2 官方格式，从 00:00 开始每秒一行） */
   async function exportElectrical() {
-    const e = dataStore.electrical
-    const now = new Date()
-    const time = `${now.getHours().toString().padStart(2, '0')}:${now.getMinutes().toString().padStart(2, '0')}:${now.getSeconds().toString().padStart(2, '0')}.${now.getMilliseconds().toString().padStart(3, '0')}`
-    await exportData(buildElectricalCsv([{ time, ...e }]), 'k2-data')
+    const len = dataStore.chartVoltage.length
+    if (len === 0) return
+    const data: { voltage: number; current: number; power: number }[] = []
+    for (let i = 0; i < len; i++) {
+      data.push({
+        voltage: dataStore.chartVoltage[i],
+        current: dataStore.chartCurrent[i],
+        power: dataStore.chartPower[i],
+      })
+    }
+    await exportData(buildElectricalCsv(data), 'data')
   }
 
   async function importFromFile(): Promise<string | null> {
