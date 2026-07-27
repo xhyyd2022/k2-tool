@@ -76,7 +76,7 @@ jobs:
         run: |
           $ver = '${{ steps.ver.outputs.new_version }}'
           $content = Get-Content src-tauri/Cargo.toml -Raw
-          $content = $content -replace '(?<=version\s*=\s*")[^"]+', $ver
+          $content = $content -replace '(?m)^(version\s*=\s*")[^"]+"', "`${1}$ver`""
           Set-Content src-tauri/Cargo.toml $content -Encoding UTF8 -NoNewline
 
       - name: Setup Node.js
