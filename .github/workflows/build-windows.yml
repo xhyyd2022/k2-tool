@@ -1,0 +1,126 @@
+name: Build Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "版本升级级别"
+        required: true
+        type: choice
+        default: "patch"
+        options:
+          - patch
+          - minor
+          - major
+      notes:
+        description: "更新说明"
+        required: false
+        type: string
+        default: "测试版"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Compute next version
+        id: ver
+        shell: pwsh
+        run: |
+          $latestTag = git tag --sort=-v:refname | Select-Object -First 1
+          if (-not $latestTag) { $latestTag = "v0.0.0" }
+          $ver = $latestTag.TrimStart('v')
+          $parts = $ver -split '\.'
+          $major = [int]$parts[0]
+          $minor = [int]$parts[1]
+          $patch = [int]$parts[2]
+          $bump = '${{ github.event.inputs.bump }}'
+          switch ($bump) {
+            'major' { $major++; $minor = 0; $patch = 0 }
+            'minor' { $minor++; $patch = 0 }
+            'patch' { $patch++ }
+          }
+          $newVer = "$major.$minor.$patch"
+          $newTag = "v$newVer"
+          echo "new_version=$newVer" >> $env:GITHUB_OUTPUT
+          echo "new_tag=$newTag" >> $env:GITHUB_OUTPUT
+          echo "Next version: $newVer   tag: $newTag"
+
+      - name: Update package.json version
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.ver.outputs.new_version }}'
+          $content = Get-Content package.json -Raw
+          $content = $content -replace '("version"\s*:\s*")[^"]+', "`${1}$ver"
+          Set-Content package.json $content -Encoding UTF8 -NoNewline
+
+      - name: Update tauri.conf.json version
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.ver.outputs.new_version }}'
+          $content = Get-Content src-tauri/tauri.conf.json -Raw
+          $content = $content -replace '("version"\s*:\s*")[^"]+', "`${1}$ver"
+          Set-Content src-tauri/tauri.conf.json $content -Encoding UTF8 -NoNewline
+
+      - name: Update Cargo.toml version
+        shell: pwsh
+        run: |
+          $ver = '${{ steps.ver.outputs.new_version }}'
+          $content = Get-Content src-tauri/Cargo.toml -Raw
+          $content = $content -replace '(?<=version\s*=\s*")[^"]+', $ver
+          Set-Content src-tauri/Cargo.toml $content -Encoding UTF8 -NoNewline
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install Tauri CLI
+        run: cargo install tauri-cli --locked
+
+      - name: Build Portable EXE
+        run: cargo tauri build --no-bundle
+
+      - name: Find EXE
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path "src-tauri/target/release" -Filter *.exe |
+            Where-Object { $_.Name -notmatch "uninstall|updater" } |
+            Select-Object -First 1
+
+          Copy-Item $exe.FullName "WITRN-K2-Tool.exe"
+
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.new_tag }}
+          name: WITRN K2 Tool ${{ steps.ver.outputs.new_tag }}
+          body: |
+            ${{ github.event.inputs.notes }}
+
+            首次运行如提示缺少 WebView2，请安装：
+            https://go.microsoft.com/fwlink/p/?LinkId=2124703
+
+          files: WITRN-K2-Tool.exe
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
