@@ -3,15 +3,11 @@ name: Build Windows
 on:
   workflow_dispatch:
     inputs:
-      bump:
-        description: "版本升级级别"
+      version:
+        description: "版本号 (如 2.0.3)"
         required: true
-        type: choice
-        default: "patch"
-        options:
-          - patch
-          - minor
-          - major
+        type: string
+        default: ""
       notes:
         description: "更新说明"
         required: false
@@ -28,32 +24,16 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-          fetch-tags: true
 
-      - name: Compute next version
+      - name: Set version
         id: ver
         shell: pwsh
         run: |
-          $latestTag = git tag --sort=-v:refname | Select-Object -First 1
-          if (-not $latestTag) { $latestTag = "v0.0.0" }
-          $ver = $latestTag.TrimStart('v')
-          $parts = $ver -split '\.'
-          $major = [int]$parts[0]
-          $minor = [int]$parts[1]
-          $patch = [int]$parts[2]
-          $bump = '${{ github.event.inputs.bump }}'
-          switch ($bump) {
-            'major' { $major++; $minor = 0; $patch = 0 }
-            'minor' { $minor++; $patch = 0 }
-            'patch' { $patch++ }
-          }
-          $newVer = "$major.$minor.$patch"
+          $newVer = '${{ github.event.inputs.version }}'
           $newTag = "v$newVer"
           echo "new_version=$newVer" >> $env:GITHUB_OUTPUT
           echo "new_tag=$newTag" >> $env:GITHUB_OUTPUT
-          echo "Next version: $newVer   tag: $newTag"
+          echo "Version: $newVer   Tag: $newTag"
 
       - name: Update package.json version
         shell: pwsh
