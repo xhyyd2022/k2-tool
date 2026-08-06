@@ -8,11 +8,6 @@ on:
         required: true
         type: string
         default: ""
-      notes:
-        description: "更新说明"
-        required: false
-        type: string
-        default: "测试版"
 
 permissions:
   contents: write
@@ -96,7 +91,11 @@ jobs:
           tag_name: ${{ steps.ver.outputs.new_tag }}
           name: WITRN K2 Tool ${{ steps.ver.outputs.new_tag }}
           body: |
-            ${{ github.event.inputs.notes }}
+            ## 更新记录
+
+            发布后请在 GitHub 页面点击 Edit，手动填写本次更新内容。
+
+            ## 注意事项
 
             首次运行如提示缺少 WebView2，请安装：
             https://go.microsoft.com/fwlink/p/?LinkId=2124703
