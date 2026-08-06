@@ -1,6 +1,7 @@
 import { onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useDeviceStore, useDataStore, useSettingsStore } from '@/stores'
+import { useDragState } from '@/composables/useDragState'
 import type { DeviceInfo, ElectricalData, ProcessedPacket, ParsedPdo, CableInfo, SourceInfo } from '@/types'
 
 // 模块级共享状态 — 多个组件调用 useHid() 时共享同一组定时器和标志
@@ -16,6 +17,7 @@ export function useHid() {
   const deviceStore = useDeviceStore()
   const dataStore = useDataStore()
   const settingsStore = useSettingsStore()
+  const { dragging } = useDragState()
 
   async function scanDevices() {
     try {
@@ -70,7 +72,8 @@ export function useHid() {
           debugEnabled: settingsStore.debugMode,
         })
         errorCount = 0
-        if (gotData) {
+        // 拖动期间跳过电气刷新（Rust 端仍在采集缓存，不丢数据）
+        if (gotData && !dragging.value) {
           void refreshElectrical()
         }
       } catch (e) {
@@ -84,7 +87,9 @@ export function useHid() {
         }
       }
       if (readActive) {
-        readTimer = setTimeout(tick, 20)
+        // 拖动期间降频，减少 IPC 抢占拖动的系统模态循环
+        const delay = dragging.value ? 200 : 20
+        readTimer = setTimeout(tick, delay)
       }
     }
 
@@ -97,7 +102,7 @@ export function useHid() {
   }
 
   async function refreshElectrical() {
-    if (!deviceStore.isConnected) return
+    if (!deviceStore.isConnected || dragging.value) return
     try {
       const elec = await invoke<ElectricalData>('get_electrical')
       if (!elec) return
@@ -122,7 +127,7 @@ export function useHid() {
   }
 
   async function refreshStream() {
-    if (!deviceStore.isConnected) return
+    if (!deviceStore.isConnected || dragging.value) return
     try {
       const pdos = await invoke<ParsedPdo[]>('get_pdos')
       if (pdos && pdos.length > 0) {
