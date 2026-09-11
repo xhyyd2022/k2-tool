@@ -30,6 +30,8 @@ pub struct HidState {
     // 暂存区
     electrical: Mutex<Option<ElectricalData>>,
     packets: Mutex<Vec<ProcessedPacket>>,
+    // 报文列表版本号：每次变化自增，前端据此避免周期性重复拉取大列表
+    packet_version: Mutex<u32>,
     pdos: Mutex<Vec<ParsedPdo>>,
     active_pdo: Mutex<String>,
     active_pdo_index: Mutex<Option<u8>>,
@@ -56,6 +58,7 @@ impl HidState {
             inner: Mutex::new(HidWrapper { device: None, api: None }),
             electrical: Mutex::new(None),
             packets: Mutex::new(Vec::new()),
+            packet_version: Mutex::new(0),
             pdos: Mutex::new(Vec::new()),
             active_pdo: Mutex::new("--".into()),
             active_pdo_index: Mutex::new(None),
@@ -128,6 +131,7 @@ pub fn connect(state: &HidState) -> Result<DeviceInfo, String> {
     // 清空暂存
     *state.electrical.lock().unwrap() = None;
     state.packets.lock().unwrap().clear();
+    *state.packet_version.lock().unwrap() += 1;
     state.pdos.lock().unwrap().clear();
     *state.cable_info.lock().unwrap() = CableInfo::default();
     *state.source_info.lock().unwrap() = SourceInfo::default();
@@ -255,6 +259,8 @@ fn process_frame_bytes(bytes: &[u8], state: &HidState, debug_enabled: bool) {
             summary: packet.summary,
             detail: Some(detail),
         });
+        drop(packets);
+        *state.packet_version.lock().unwrap() += 1;
 
         if let Some(ref hdr) = packet.header {
             if hdr.spec_rev != "1.0" {
@@ -277,7 +283,8 @@ fn process_frame_bytes(bytes: &[u8], state: &HidState, debug_enabled: bool) {
 
 // === 读取 + 解码 ===
 // 一次调用内循环读取 HID 缓冲区所有可用帧，避免 PD 协商时的密集报文丢失
-// 首帧阻塞等待(200ms)，后续帧非阻塞快速排空
+// 全部使用 0 超时非阻塞排空：命令在主线程执行，任何阻塞都会抢占
+// 窗口拖动/渲染的消息循环（此前 200ms 阻塞读取正是拖动偶发卡顿的根因）
 
 pub fn read_and_decode(state: &HidState, _current_threshold: f32, debug_enabled: bool) -> Result<bool, String> {
     let guard = state.inner.lock().unwrap();
@@ -290,8 +297,8 @@ pub fn read_and_decode(state: &HidState, _current_threshold: f32, debug_enabled:
     let mut got_any = false;
 
     loop {
-        // 首帧用 200ms 超时阻塞等待；后续帧用 0 非阻塞排空
-        let timeout = if got_any { 0 } else { 200 };
+        // 非阻塞：仅排空当前缓冲区中已到达的帧，由前端定时器再次调用
+        let timeout = 0;
         match device.read_timeout(&mut buf, timeout) {
             Ok(len) if len > 0 => {
                 got_any = true;
@@ -332,6 +339,10 @@ pub fn get_packets(state: &HidState) -> Vec<ProcessedPacket> {
     state.packets.lock().unwrap().clone()
 }
 
+pub fn get_packet_version(state: &HidState) -> u32 {
+    *state.packet_version.lock().unwrap()
+}
+
 pub fn get_pdos(state: &HidState) -> Vec<ParsedPdo> {
     state.pdos.lock().unwrap().clone()
 }
@@ -358,6 +369,7 @@ pub fn get_spec_rev(state: &HidState) -> String {
 
 pub fn clear_packets(state: &HidState) {
     state.packets.lock().unwrap().clear();
+    *state.packet_version.lock().unwrap() += 1;
 }
 
 fn format_relative_time(state: &HidState) -> String {

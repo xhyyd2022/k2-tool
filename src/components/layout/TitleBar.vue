@@ -11,16 +11,17 @@ function doClose() { win.close().catch(() => {}) }
 
 <template>
   <header class="titlebar">
-    <!-- 拖动区域：Tauri 文档标准 data-tauri-drag-region="deep"
-         mousedown → start_dragging → tao 发送 WM_NCLBUTTONDOWN(HTCAPTION)
-         → 与原生标题栏完全相同的系统模态拖动（最平滑）
-         双击最大化/还原由 Tauri 处理。
-         不使用 app-region CSS，避免与 WebView2 原生机制双触发 -->
-    <div class="titlebar-drag" data-tauri-drag-region="deep">
+    <!-- 拖动区域：使用 WebView2 原生 app-region: drag（仅 Windows）。
+         不要使用 data-tauri-drag-region —— 它通过模拟点击窗口标题栏来拖动，
+         会导致每次拖动都发生窗口/WebView 焦点切换与 mouseup 丢失，
+         进而引发偶发卡顿（Tauri #10767 / PR #9860）。
+         app-region 由 WebView2 原生接管命中测试，无 JS 参与、无焦点抖动。
+         双击最大化/还原由系统原生处理。 -->
+    <div class="titlebar-drag">
       <Icon icon="mdi:flash-outline" class="brand-icon" />
       <span class="brand-name">WITRN K2</span>
     </div>
-    <!-- 按钮区域：BUTTON 是可交互元素，Tauri drag.js 自动拦截拖动，可正常点击 -->
+    <!-- 按钮区域：必须显式 no-drag，否则会被当作标题栏从而无法点击 -->
     <div class="titlebar-controls">
       <button class="win-btn" @click="doMinimize" title="最小化">
         <svg width="12" height="12" viewBox="0 0 12 12">
@@ -54,8 +55,7 @@ function doClose() { win.close().catch(() => {}) }
   user-select: none;
 }
 
-/* 拖动区域 — 纯 JS 方式（data-tauri-drag-region），
-   不用 app-region CSS，避免与 WebView2 原生拖动双触发 */
+/* 拖动区域 — WebView2 原生 app-region（无 JS、无焦点抖动） */
 .titlebar-drag {
   display: flex;
   align-items: center;
@@ -64,6 +64,8 @@ function doClose() { win.close().catch(() => {}) }
   flex: 1;
   height: 100%;
   cursor: default;
+  app-region: drag;
+  -webkit-app-region: drag;
 }
 
 .brand-icon {
@@ -78,10 +80,12 @@ function doClose() { win.close().catch(() => {}) }
   letter-spacing: 0.3px;
 }
 
-/* 按钮区域 */
+/* 按钮区域 — no-drag，保证按钮可点击 */
 .titlebar-controls {
   display: flex;
   height: 100%;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
 }
 
 .win-btn {
@@ -95,6 +99,8 @@ function doClose() { win.close().catch(() => {}) }
   border: none;
   cursor: pointer;
   transition: background 0.1s, color 0.1s;
+  app-region: no-drag;
+  -webkit-app-region: no-drag;
 }
 
 .win-btn:hover {

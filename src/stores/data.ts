@@ -49,6 +49,9 @@ export const useDataStore = defineStore('data', () => {
   const chartLabels = ref<string[]>([])
   const chartStartTime = ref<number | null>(null)
 
+  // 原始值（后端最新一帧，仅用于平滑输入，不直接显示）
+  const rawElectrical = ref<ElectricalData>({ ...ZERO_ELECTRICAL })
+
   // 平滑值（用于实时数据显示）
   const smoothedVoltage = ref<number | null>(null)
   const smoothedCurrent = ref<number | null>(null)
@@ -101,11 +104,12 @@ export const useDataStore = defineStore('data', () => {
    * 指数移动平均平滑
    * @param prev 上一次平滑值
    * @param next 新的原始值
-   * @returns 平滑后的值（系数 0.35）
+   * @param alpha 平滑系数（0~1，越大越跟手）
+   * @returns 平滑后的值
    */
-  function smoothValue(prev: number | null, next: number): number {
+  function smoothValue(prev: number | null, next: number, alpha = 0.35): number {
     if (prev === null) return next
-    return prev + (next - prev) * 0.35
+    return prev + (next - prev) * alpha
   }
 
   /** 清除暂停倒计时 */
@@ -167,15 +171,41 @@ export const useDataStore = defineStore('data', () => {
   // ----- 平滑值（持续更新）-----
   let lastCommitTime = 0
   let chartStarted = false
+  let lastSmoothAt = 0
+  // 平滑时间常数（秒）：越大越平滑、越滞后
+  const SMOOTH_TAU = 0.35
 
   /**
-   * 持续平滑 — 每次收到电参数数据都更新 EMA，但不推入图表
-   * 用于减少实时显示波动，图表提交时直接取当前平滑值
+   * 记录一帧原始电参数并更新 EMA
+   * 平滑系数按真实时间间隔计算，因此刷新频率变化不会改变手感
+   * 原始值单独保存，显示时由 publishElectrical 统一发布平滑结果
    */
   function smoothData(data: ElectricalData) {
-    smoothedVoltage.value = smoothValue(smoothedVoltage.value, data.voltage)
-    smoothedCurrent.value = smoothValue(smoothedCurrent.value, data.current)
+    rawElectrical.value = data
+    const now = performance.now()
+    const dt = lastSmoothAt > 0 ? Math.min((now - lastSmoothAt) / 1000, 0.5) : 0.1
+    lastSmoothAt = now
+    const alpha = 1 - Math.exp(-dt / SMOOTH_TAU)
+    smoothedVoltage.value = smoothValue(smoothedVoltage.value, data.voltage, alpha)
+    smoothedCurrent.value = smoothValue(smoothedCurrent.value, data.current, alpha)
     smoothedPower.value = smoothedVoltage.value * smoothedCurrent.value
+  }
+
+  /**
+   * 将当前平滑值发布到实时显示用 electrical
+   * 与数据读取频率解耦：读取可以很高频，显示只按固定节拍调用本方法
+   */
+  function publishElectrical() {
+    const raw = rawElectrical.value
+    electrical.value = {
+      voltage: smoothedVoltage.value ?? raw.voltage,
+      current: smoothedCurrent.value ?? raw.current,
+      power: smoothedPower.value ?? raw.power,
+      cc1: raw.cc1,
+      cc2: raw.cc2,
+      d_plus: raw.d_plus,
+      d_minus: raw.d_minus,
+    }
   }
 
   /** 每秒提交一次图表点：取当前已平滑的值，重置录制/暂停逻辑复用已有 addChartPoint */
@@ -283,8 +313,10 @@ export const useDataStore = defineStore('data', () => {
     smoothedVoltage.value = null
     smoothedCurrent.value = null
     smoothedPower.value = null
+    rawElectrical.value = { ...ZERO_ELECTRICAL }
     recordingPaused.value = false
     lastCommitTime = 0
+    lastSmoothAt = 0
     chartStarted = false
     clearPauseCountdown()
   }
@@ -326,6 +358,11 @@ export const useDataStore = defineStore('data', () => {
   /** 断开连接时重置：仅清电气数据和录制状态，保留 PDO/数据线/充电头信息 */
   function resetLive() {
     electrical.value = { ...ZERO_ELECTRICAL }
+    rawElectrical.value = { ...ZERO_ELECTRICAL }
+    smoothedVoltage.value = null
+    smoothedCurrent.value = null
+    smoothedPower.value = null
+    lastSmoothAt = 0
     isRecording.value = false
     manualRecording.value = false
     userPaused.value = false
@@ -365,7 +402,7 @@ export const useDataStore = defineStore('data', () => {
     chartVoltage, chartCurrent, chartPower, chartLabels, recordingPaused, isRecording, manualRecording, userPaused, pauseCountdown,
     showVoltage, showCurrent, showPower,
     // 方法
-    updateElectrical, smoothData, shouldCommitChart, addChartPoint, setHandshake, setSpecRev, setPdos, setActivePdo, setActivePdoIndex, setPackets, setCableInfo, setSourceInfo,
+    updateElectrical, smoothData, publishElectrical, shouldCommitChart, addChartPoint, setHandshake, setSpecRev, setPdos, setActivePdo, setActivePdoIndex, setPackets, setCableInfo, setSourceInfo,
     resetChart, resetCards, resetHome, resetLive, resetPdos, reset,
     startRecording, stopRecording, resumeRecording,
     toggleVoltage, toggleCurrent, togglePower,

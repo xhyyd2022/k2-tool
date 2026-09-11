@@ -21,6 +21,7 @@ pub fn run() {
             hid_read_decode,
             get_electrical,
             get_packets,
+            get_packet_version,
             get_pdos,
             get_active_pdo,
             get_active_pdo_index,

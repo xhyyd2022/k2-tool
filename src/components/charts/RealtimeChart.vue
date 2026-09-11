@@ -2,7 +2,6 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import * as echarts from 'echarts'
 import { useDataStore, useSettingsStore } from '@/stores'
-import { useDragState } from '@/composables/useDragState'
 
 const chartRef = ref<HTMLDivElement>()
 let chart: echarts.ECharts | null = null
@@ -10,9 +9,6 @@ let updateTimer: ReturnType<typeof setInterval> | null = null
 let resizeObserver: ResizeObserver | null = null
 const dataStore = useDataStore()
 const settingsStore = useSettingsStore()
-
-// 窗口拖动期间暂停图表重绘，避免与窗口位移抢帧（与 HID 数据管线共享同一拖动状态）
-const { dragging } = useDragState()
 
 // 脏检查：数据未变化时不触发重绘
 let lastDataLen = -1
@@ -176,19 +172,13 @@ function initChart() {
 
   // 自适应容器大小
   resizeObserver = new ResizeObserver(() => {
-    if (dragging.value) return
     chart?.resize()
   })
   resizeObserver.observe(chartRef.value)
 
-  // 拖动结束恢复渲染时校正容器尺寸
-  watch(dragging, (v) => {
-    if (!v) chart?.resize()
-  })
-
-  // 定时从 store 刷新图表（数据未变或窗口拖动时不重绘）
+  // 定时从 store 刷新图表（数据未变化时不重绘）
   updateTimer = setInterval(() => {
-    if (!chart || dragging.value) return
+    if (!chart) return
     const len = dataStore.chartVoltage.length
     if (len === lastDataLen) return
     lastDataLen = len

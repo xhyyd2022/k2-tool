@@ -1,23 +1,32 @@
 import { onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useDeviceStore, useDataStore, useSettingsStore } from '@/stores'
-import { useDragState } from '@/composables/useDragState'
 import type { DeviceInfo, ElectricalData, ProcessedPacket, ParsedPdo, CableInfo, SourceInfo } from '@/types'
 
 // 模块级共享状态 — 多个组件调用 useHid() 时共享同一组定时器和标志
 let readTimer: ReturnType<typeof setTimeout> | null = null
 let readActive = false
-let electricalTimer: ReturnType<typeof setInterval> | null = null
+let displayTimer: ReturnType<typeof setInterval> | null = null
 let streamTimer: ReturnType<typeof setInterval> | null = null
 let autoConnectTimer: ReturnType<typeof setInterval> | null = null
 let errorCount = 0
 const MAX_ERRORS = 50
 
+// 数据读取与 UI 刷新解耦：
+//  - 读取循环（~20ms）只负责让后端解码/缓存，不触碰 Vue 状态
+//  - 显示定时器按固定节拍拉取缓存 → 平滑 → 发布，与真实读取频率无关
+const DISPLAY_INTERVAL = 100
+const STREAM_INTERVAL = 300
+const READ_INTERVAL = 20
+let lastPacketVersion = -1
+// 防止单次 IPC 较慢时定时器重入、堆积重复请求
+let electricalBusy = false
+let streamBusy = false
+
 export function useHid() {
   const deviceStore = useDeviceStore()
   const dataStore = useDataStore()
   const settingsStore = useSettingsStore()
-  const { dragging } = useDragState()
 
   async function scanDevices() {
     try {
@@ -39,6 +48,7 @@ export function useHid() {
       const info = await invoke<DeviceInfo>('hid_connect')
       deviceStore.setDevice(info)
       errorCount = 0
+      lastPacketVersion = -1
       startReadLoop()
       startPoll()
     } catch (e) {
@@ -67,15 +77,11 @@ export function useHid() {
       if (!readActive || !deviceStore.isConnected) { stopReadLoop(); return }
       try {
         const threshold = settingsStore.currentThreshold || 0
-        const gotData: boolean = await invoke('hid_read_decode', {
+        await invoke('hid_read_decode', {
           currentThreshold: threshold,
           debugEnabled: settingsStore.debugMode,
         })
         errorCount = 0
-        // 拖动期间跳过电气刷新（Rust 端仍在采集缓存，不丢数据）
-        if (gotData && !dragging.value) {
-          void refreshElectrical()
-        }
       } catch (e) {
         errorCount++
         if (errorCount >= MAX_ERRORS) {
@@ -87,9 +93,7 @@ export function useHid() {
         }
       }
       if (readActive) {
-        // 拖动期间降频，减少 IPC 抢占拖动的系统模态循环
-        const delay = dragging.value ? 200 : 20
-        readTimer = setTimeout(tick, delay)
+        readTimer = setTimeout(tick, READ_INTERVAL)
       }
     }
 
@@ -102,32 +106,30 @@ export function useHid() {
   }
 
   async function refreshElectrical() {
-    if (!deviceStore.isConnected || dragging.value) return
+    if (!deviceStore.isConnected || electricalBusy) return
+    electricalBusy = true
     try {
       const elec = await invoke<ElectricalData>('get_electrical')
       if (!elec) return
-      dataStore.updateElectrical({
-        voltage: elec.voltage,
-        current: elec.current,
-        power: elec.power,
-        cc1: elec.cc1,
-        cc2: elec.cc2,
-        d_plus: elec.d_plus,
-        d_minus: elec.d_minus,
-      })
-      // 持续 EMA 平滑，每秒提交一个图表点
+      // 原始帧进入 EMA，再把平滑结果发布给实时显示
       dataStore.smoothData(elec)
+      dataStore.publishElectrical()
+      // 每秒提交一个图表点（使用发布后的平滑值）
       if (dataStore.shouldCommitChart()) {
         const pauseThreshold = settingsStore.currentThreshold || 0
         const startThreshold = settingsStore.startThreshold || 0
         const delaySeconds = settingsStore.delayPause || 0
         dataStore.addChartPoint(elec, pauseThreshold, startThreshold, settingsStore.recordingMode, delaySeconds)
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      electricalBusy = false
+    }
   }
 
   async function refreshStream() {
-    if (!deviceStore.isConnected || dragging.value) return
+    if (!deviceStore.isConnected || streamBusy) return
+    streamBusy = true
     try {
       const pdos = await invoke<ParsedPdo[]>('get_pdos')
       if (pdos && pdos.length > 0) {
@@ -153,30 +155,39 @@ export function useHid() {
       const rev = await invoke<string>('get_spec_rev')
       if (rev && rev !== '--') dataStore.setSpecRev(rev)
 
-      const pkts = await invoke<ProcessedPacket[]>('get_packets')
-      if (pkts && pkts.length > 0) {
-        dataStore.setPackets(pkts.map(p => ({
-          index: p.index, time: p.time, name: p.name, raw: p.raw, sop: p.sop, detail: p.detail,
-        })))
+      // 报文列表可能很大：仅在后端版本号变化时才拉取，避免周期性重复序列化
+      const packetVersion = await invoke<number>('get_packet_version')
+      if (packetVersion !== lastPacketVersion) {
+        lastPacketVersion = packetVersion
+        const pkts = await invoke<ProcessedPacket[]>('get_packets')
+        if (pkts && pkts.length > 0) {
+          dataStore.setPackets(pkts.map(p => ({
+            index: p.index, time: p.time, name: p.name, raw: p.raw, sop: p.sop, detail: p.detail,
+          })))
+        }
       }
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      streamBusy = false
+    }
   }
 
   // 数据轮询 - 统一读取后端状态，并按显示频率分流
+  // 显示刷新与读取频率解耦：显示固定 10Hz，PD 状态 3Hz
   function startPoll() {
     stopPoll()
-    electricalTimer = setInterval(() => {
+    displayTimer = setInterval(() => {
       void refreshElectrical()
-    }, 1000)
+    }, DISPLAY_INTERVAL)
     streamTimer = setInterval(() => {
       void refreshStream()
-    }, 200)
+    }, STREAM_INTERVAL)
     void refreshElectrical()
     void refreshStream()
   }
 
   function stopPoll() {
-    if (electricalTimer) { clearInterval(electricalTimer); electricalTimer = null }
+    if (displayTimer) { clearInterval(displayTimer); displayTimer = null }
     if (streamTimer) { clearInterval(streamTimer); streamTimer = null }
   }
 

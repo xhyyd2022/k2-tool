@@ -1,6 +1,6 @@
 [package]
 name = "k2-tool"
-version = "2.0.0"
+version = "2.0.5"
 description = "WITRN K2 USB Tester Tool"
 authors = ["you"]
 edition = "2021"

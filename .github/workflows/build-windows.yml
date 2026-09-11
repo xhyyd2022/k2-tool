@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "版本号 (如 2.0.3)"
+        description: "版本号 (如 2.0.5)"
         required: true
         type: string
-        default: ""
+        default: "2.0.5"
 
 permissions:
   contents: write
@@ -93,7 +93,17 @@ jobs:
           body: |
             ## 更新记录
 
-            - 修复标题栏拖动卡顿：重写拖动逻辑，采用与原生标题栏相同的系统级拖动方式，拖动期间自动暂停数据刷新，拖动更流畅
+            ### 修复右侧电压/电流刷新过快
+            - HID 读取循环只负责后端解码/缓存，不再直接驱动界面
+            - 界面固定 10Hz 刷新，并按真实时间间隔做 EMA 平滑，读数更稳定、不再抖动
+            - PD 状态轮询降为 3Hz；报文列表仅在内容变化时才拉取，降低资源占用
+
+            ### 彻底修复标题栏拖动偶发卡顿
+            - 改用 WebView2 原生 `app-region` 拖动，移除会模拟点击窗口标题栏的 `data-tauri-drag-region`
+              （后者每次拖动都会触发窗口/WebView 焦点抖动并吞掉 mouseup，连续摇晃时会小概率卡一下，
+              参见 Tauri 官方 issue #10767 / PR #9860）
+            - 所有 HID/数据命令改为异步执行，不再占用主线程，拖动时不受数据刷新影响
+            - 移除此前效果不佳的"拖动期间暂停数据"补丁，清理相互冲突的代码
 
             ## 注意事项
 
