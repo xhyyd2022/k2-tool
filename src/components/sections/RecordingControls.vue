@@ -64,12 +64,6 @@ function toggleRecording() {
         {{ dataStore.pauseCountdown > 0 ? `${dataStore.pauseCountdown}s 后暂停` : (dataStore.isRecording ? '录制中' : '已暂停') }}
       </span>
     </div>
-    <div class="record-db-row" v-if="settingsStore.autoSaveDb">
-      <Icon icon="mdi:database-check-outline" class="db-icon" :class="{ 'db-icon--on': dataStore.activeSessionId !== null }" />
-      <span class="db-text">
-        {{ dataStore.activeSessionId !== null ? `SQLite 会话 #${dataStore.activeSessionId}` : 'SQLite 自动记录已开启' }}
-      </span>
-    </div>
     <div class="record-mode-row">
       <span class="record-mode-label">模式</span>
       <div class="record-mode-toggle">
@@ -125,10 +119,6 @@ function toggleRecording() {
 .record-dot--countdown { background: var(--semantic-warning); animation: pulse 0.5s infinite; }
 @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
 
-.record-db-row { display: flex; align-items: center; gap: 5px; font-size: 10px; color: var(--muted); }
-.db-icon { font-size: 13px; color: var(--muted-soft); flex-shrink: 0; }
-.db-icon--on { color: var(--semantic-success); }
-.db-text { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .record-mode-row { display: flex; align-items: center; justify-content: space-between; }
 .record-mode-label { font-size: 11px; color: var(--muted); }
 .record-mode-toggle { display: flex; }

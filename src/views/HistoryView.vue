@@ -133,7 +133,7 @@ async function refreshAll() {
       await selectSession(selectedId.value, false)
     }
   } catch (e) {
-    toast.error(`读取 SQLite 失败：${String(e)}`)
+    toast.error(`读取历史记录失败：${String(e)}`)
   } finally {
     loadingList.value = false
   }
@@ -285,12 +285,12 @@ async function backupDb() {
   const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   const path = await save({
     defaultPath: `k2-records-backup-${ts}.db`,
-    filters: [{ name: 'SQLite Database', extensions: ['db'] }],
+    filters: [{ name: 'Record Backup', extensions: ['db'] }],
   })
   if (!path) return
   try {
     await invoke('db_backup', { path })
-    toast.success('SQLite 数据库备份完成')
+    toast.success('记录备份完成')
   } catch (e) {
     toast.error(`备份失败：${String(e)}`)
   }
@@ -320,7 +320,7 @@ onMounted(() => {
     <!-- 顶部栏 -->
     <div class="panel-header">
       <div class="header-left">
-        <span class="panel-title">历史记录（SQLite）</span>
+        <span class="panel-title">历史记录</span>
         <span v-if="dbInfo" class="db-stats mono">
           {{ dbInfo.session_count }} 会话 · {{ dbInfo.sample_count }} 样本 · {{ dbInfo.packet_count }} 报文 · {{ formatBytes(dbInfo.size_bytes) }}
         </span>
@@ -330,10 +330,10 @@ onMounted(() => {
           <Icon icon="mdi:refresh" /> 刷新
         </button>
         <button class="abtn" @click="openDbFolder">
-          <Icon icon="mdi:folder-outline" /> 数据库目录
+          <Icon icon="mdi:folder-outline" /> 打开目录
         </button>
         <button class="abtn" @click="backupDb">
-          <Icon icon="mdi:database-export-outline" /> 备份 DB
+          <Icon icon="mdi:database-export-outline" /> 备份记录
         </button>
       </div>
     </div>
@@ -376,7 +376,7 @@ onMounted(() => {
         </div>
         <div v-else class="list-empty">
           <Icon icon="mdi:database-off-outline" class="empty-icon" />
-          <div>{{ loadingList ? '加载中...' : '暂无 SQLite 记录' }}</div>
+          <div>{{ loadingList ? '加载中...' : '暂无历史记录' }}</div>
           <div class="empty-hint">连接 K2 设备后将自动记录所有电参与 PD 报文</div>
         </div>
       </div>

@@ -183,7 +183,10 @@ pub fn connect(state: &HidState, requested_path: Option<String>) -> Result<Devic
     *lock_unpoisoned(&state.electrical) = None;
     lock_unpoisoned(&state.packets).clear();
     *lock_unpoisoned(&state.next_packet_index) = 1;
-    *lock_unpoisoned(&state.packet_version) = lock_unpoisoned(&state.packet_version).wrapping_add(1);
+    {
+        let mut ver = lock_unpoisoned(&state.packet_version);
+        *ver = ver.wrapping_add(1);
+    }
     lock_unpoisoned(&state.pdos).clear();
     *lock_unpoisoned(&state.active_pdo) = "--".into();
     *lock_unpoisoned(&state.active_pdo_index) = None;

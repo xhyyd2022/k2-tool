@@ -41,12 +41,12 @@ async function backupDb() {
   const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
   const path = await save({
     defaultPath: `k2-records-backup-${ts}.db`,
-    filters: [{ name: 'SQLite Database', extensions: ['db'] }],
+    filters: [{ name: 'Record Backup', extensions: ['db'] }],
   })
   if (!path) return
   try {
     await invoke('db_backup', { path })
-    toast.success('SQLite 数据库备份完成')
+    toast.success('记录备份完成')
   } catch (e) {
     toast.error(`备份失败：${String(e)}`)
   }
@@ -84,30 +84,30 @@ function resetToDefaults() {
       </div>
 
       <div class="setting-divider"></div>
-      <div class="box-title">数据存储（SQLite）</div>
+      <div class="box-title">数据记录</div>
 
       <div class="setting-row">
-        <span class="setting-key">默认自动记录</span>
+        <span class="setting-key">自动记录</span>
         <button class="toggle" :class="{ 'toggle--on': settingsStore.autoSaveDb }" @click="settingsStore.autoSaveDb = !settingsStore.autoSaveDb">
           <span class="toggle-knob"></span>
         </button>
       </div>
       <div class="setting-hint">
-        自动将电参、PD 报文、协商/线缆快照与事件写入本地 SQLite（可追溯）
+        自动保存电参、PD 报文与设备快照到本地
       </div>
 
       <div class="setting-row" v-if="dbInfo">
-        <span class="setting-key">数据库统计</span>
+        <span class="setting-key">记录统计</span>
         <span class="db-meta mono">{{ dbInfo.session_count }} 会话 · {{ formatBytes(dbInfo.size_bytes) }}</span>
       </div>
       <div class="setting-hint mono db-path" v-if="dbInfo" :title="dbInfo.path">{{ dbInfo.path }}</div>
 
       <div class="setting-row">
         <button class="devtools-btn" @click="openDbFolder">
-          <Icon icon="mdi:folder-outline" /> 打开数据库目录
+          <Icon icon="mdi:folder-outline" /> 打开数据目录
         </button>
         <button class="devtools-btn" @click="backupDb">
-          <Icon icon="mdi:database-export-outline" /> 备份 DB
+          <Icon icon="mdi:database-export-outline" /> 备份记录
         </button>
       </div>
 
