@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { AppSettings } from '@/types'
 
 /** 设置默认值 */
@@ -9,33 +10,49 @@ const SETTINGS_DEFAULTS: AppSettings = {
   startThreshold: 0.08,
   delayPause: 5,
   exportPath: '',
-  showDevTools: false,
   debugMode: false,
   recordingMode: 'auto',
-}
-
-const SETTINGS_KEY = 'k2-settings'
-
-/** 从 localStorage 加载设置，合并默认值 */
-function loadSettings(): AppSettings {
-  try {
-    const raw = localStorage.getItem(SETTINGS_KEY)
-    if (raw) {
-      const saved = JSON.parse(raw)
-      return { ...SETTINGS_DEFAULTS, ...saved }
-    }
-  } catch { /* ignore parse errors */ }
-  return { ...SETTINGS_DEFAULTS }
+  autoSaveDb: true,
 }
 
 /**
  * 应用设置存储
- * 负责：主题、录制模式、导出配置、调试选项
- * 自动持久化到 localStorage
+ * 所有设置持久化在程序根目录下的 k2-settings.toml
  */
 export const useSettingsStore = defineStore('settings', {
-  state: (): AppSettings => loadSettings(),
+  state: (): AppSettings => ({ ...SETTINGS_DEFAULTS }),
   actions: {
+    /** 从程序根目录 k2-settings.toml 加载设置 */
+    async loadFromFile() {
+      if (!isTauri()) return
+      try {
+        const loaded = await invoke<AppSettings>('settings_load')
+        Object.assign(this, { ...SETTINGS_DEFAULTS, ...loaded })
+      } catch (e) {
+        console.error('Failed to load k2-settings.toml', e)
+      }
+    },
+    /** 写入程序根目录 k2-settings.toml */
+    async saveToFile() {
+      if (!isTauri()) return
+      try {
+        await invoke('settings_save', {
+          settings: {
+            exportFormat: this.exportFormat,
+            theme: this.theme,
+            currentThreshold: this.currentThreshold,
+            startThreshold: this.startThreshold,
+            delayPause: this.delayPause,
+            exportPath: this.exportPath,
+            debugMode: this.debugMode,
+            recordingMode: this.recordingMode,
+            autoSaveDb: this.autoSaveDb,
+          },
+        })
+      } catch (e) {
+        console.error('Failed to save k2-settings.toml', e)
+      }
+    },
     /** 恢复所有设置为默认值 */
     resetToDefaults() {
       Object.assign(this, { ...SETTINGS_DEFAULTS })

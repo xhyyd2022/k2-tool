@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { Icon } from '@iconify/vue'
+import { isTauri } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 
-const win = getCurrentWindow()
+const win = isTauri() ? getCurrentWindow() : null
 
-function doMinimize() { win.minimize().catch(() => {}) }
-function doMaximize() { win.toggleMaximize().catch(() => {}) }
-function doClose() { win.close().catch(() => {}) }
+function doMinimize() { win?.minimize().catch(() => {}) }
+function doMaximize() { win?.toggleMaximize().catch(() => {}) }
+function doClose() { win?.close().catch(() => {}) }
 </script>
 
 <template>

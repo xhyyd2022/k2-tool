@@ -6,9 +6,11 @@ import PacketTable from '@/components/sections/PacketTable.vue'
 import PacketDetailPanel from '@/components/sections/PacketDetailPanel.vue'
 import { usePdPackets } from '@/composables/usePdPackets'
 import { useExport } from '@/composables/useExport'
+import { useToast } from '@/composables/useToast'
 import { useDataStore } from '@/stores'
 
 const route = useRoute()
+const toast = useToast()
 
 const {
   sortOrder, selectedPacket, showImportModal, showFilterMenu,
@@ -28,17 +30,26 @@ const dataStore = useDataStore()
 // 拖放导入
 const isDragOver = ref(false)
 function onDragOver(e: DragEvent) { e.preventDefault(); isDragOver.value = true }
-function onDragLeave() { isDragOver.value = false }
+function onDragLeave(e: DragEvent) {
+  if (e.relatedTarget === null) isDragOver.value = false
+}
 async function onDrop(e: DragEvent) {
   e.preventDefault(); isDragOver.value = false
   const file = e.dataTransfer?.files?.[0]
   if (!file) return
-  const text = await file.text()
-  const imported = importFromText(text)
-  if (imported) {
+  try {
+    const text = await file.text()
+    const imported = importFromText(text)
+    if (!imported) {
+      toast.warning('未能识别的 PD CSV 格式')
+      return
+    }
     const newPackets = await parseImportedPackets(imported)
     dataStore.setPackets(newPackets)
     syncImportState()
+    toast.success(`已导入 ${newPackets.length} 条记录`)
+  } catch (err) {
+    toast.error(`导入失败：${String(err)}`)
   }
 }
 
@@ -55,7 +66,11 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="pdo-view">
+  <div class="pdo-view" :class="{ 'pdo-view--dragover': isDragOver }">
+    <div v-if="isDragOver" class="drop-overlay">
+      <Icon icon="mdi:file-upload-outline" class="drop-icon" />
+      <span>释放文件以导入 PD 日志</span>
+    </div>
     <!-- 顶部工具栏 -->
     <div class="panel-header">
       <span class="panel-title">PDO 协议日志</span>
@@ -126,7 +141,10 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.pdo-view { display: flex; flex-direction: column; height: 100%; gap: var(--sp-3); }
+.pdo-view { display: flex; flex-direction: column; height: 100%; gap: var(--sp-3); position: relative; }
+.pdo-view--dragover { outline: 2px dashed var(--primary); outline-offset: -4px; border-radius: var(--r-lg); }
+.drop-overlay { position: absolute; inset: 0; z-index: 30; background: color-mix(in srgb, var(--surface-card) 88%, transparent); backdrop-filter: blur(2px); border-radius: var(--r-lg); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--sp-2); color: var(--primary); font-size: 13px; font-weight: 600; pointer-events: none; }
+.drop-icon { font-size: 32px; }
 .panel-header { display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; }
 .panel-title { font-size: 13px; font-weight: 600; color: var(--ink); }
 .panel-actions { display: flex; gap: var(--sp-2); }

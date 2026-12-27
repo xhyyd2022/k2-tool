@@ -33,7 +33,7 @@ const iconMap: Record<string, string> = {
 <style scoped>
 .toast-container {
   position: fixed;
-  top: 48px;
+  bottom: 44px;
   right: 16px;
   z-index: 9999;
   display: flex;
@@ -46,20 +46,20 @@ const iconMap: Record<string, string> = {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 10px 16px;
-  border-radius: 8px;
-  font-size: 13px;
+  padding: 9px 14px;
+  border-radius: var(--r-md);
+  font-size: 12px;
   font-weight: 500;
-  box-shadow: 0 4px 16px rgba(0,0,0,0.15);
+  box-shadow: var(--shadow-hover);
   pointer-events: auto;
-  min-width: 200px;
-  max-width: 360px;
+  min-width: 180px;
+  max-width: 340px;
 }
 
-.toast--success { background: var(--semantic-success); color: #fff; }
-.toast--warning { background: var(--semantic-warning); color: #fff; }
-.toast--error   { background: var(--semantic-error); color: #fff; }
-.toast--info    { background: var(--surface-card); color: var(--ink); border: 1px solid var(--hairline); }
+.toast--success { background: #15803d; color: #fff; }
+.toast--warning { background: #b45309; color: #fff; }
+.toast--error   { background: #b91c1c; color: #fff; }
+.toast--info    { background: var(--surface-card); color: var(--ink); border: 1px solid var(--hairline-strong); }
 
 .toast-icon { flex-shrink: 0; font-size: 18px; }
 .toast-msg  { flex: 1; line-height: 1.4; }

@@ -1,0 +1,14 @@
+# Cargo 构建加速配置（兼容 stable 与 CI，不硬编码本机路径）
+[build]
+incremental = true
+
+# 如需在 Windows stable 上使用内置 rust-lld 加速链接，
+# build.ps1 与 GitHub Actions 会自动从 `rustc --print sysroot` 探测并设置：
+#   CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=<sysroot>\lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe
+#
+# 如已安装 nightly（rustup toolchain install nightly），可运行：
+#   .\build.ps1 -Nightly
+# 以启用实验性加速特性：
+#   - -Z threads=0            (并行前端编译)
+#   - -Z linker-features=+lld (实验性内置 LLD 特性)
+#   - -Z share-generics=y     (跨 crate 共享泛型实例)

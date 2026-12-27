@@ -75,60 +75,62 @@ onUnmounted(() => {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  width: 100px;
-  height: 26px;
+  min-width: 88px;
+  height: 22px;
+  padding: 0 10px;
   border-radius: var(--r-pill);
-  border: 1.5px solid var(--hairline-strong);
-  background: var(--surface-strong);
-  color: var(--muted-soft);
-  font-size: 12px;
+  border: 1px solid var(--hairline-strong);
+  background: var(--canvas-soft);
+  color: var(--muted);
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   user-select: none;
 }
 .sb-status--connecting {
-  border-color: var(--semantic-warning, #f59e0b);
-  color: var(--semantic-warning, #f59e0b);
+  border-color: var(--semantic-warning);
+  color: var(--semantic-warning);
+  background: var(--semantic-warning-soft);
 }
 .sb-status--on {
-  border-color: var(--semantic-success);
+  border-color: color-mix(in srgb, var(--semantic-success) 45%, transparent);
   color: var(--semantic-success);
-  background: color-mix(in srgb, var(--semantic-success) 8%, transparent);
+  background: var(--semantic-success-soft);
 }
 .sb-status-icon {
-  font-size: 15px;
+  font-size: 14px;
   flex-shrink: 0;
 }
 
 .sb-cc-group {
   display: flex;
-  gap: 3px;
+  gap: 4px;
 }
 .sb-cc {
   font-size: 10px;
   font-weight: 700;
-  padding: 2px 6px;
+  padding: 1px 6px;
   border-radius: var(--r-xs);
   background: var(--canvas-soft);
   color: var(--muted-soft);
-  border: 1px solid var(--hairline-soft);
+  border: 1px solid var(--hairline);
   letter-spacing: 0.3px;
   transition: all 0.2s;
 }
 .sb-cc--on {
-  background: color-mix(in srgb, var(--semantic-success) 12%, transparent);
+  background: var(--semantic-success-soft);
   color: var(--semantic-success);
-  border-color: color-mix(in srgb, var(--semantic-success) 30%, transparent);
+  border-color: color-mix(in srgb, var(--semantic-success) 40%, transparent);
 }
 .sb-cc--idle {
   background: var(--canvas-soft);
-  color: var(--muted);
-  border-color: var(--hairline-soft);
+  color: var(--body);
+  border-color: var(--hairline-strong);
 }
 .sb-cc--off {
   background: var(--canvas-soft);
   color: var(--muted-soft);
-  border-color: var(--hairline-soft);
+  border-color: var(--hairline);
 }
 
 .sb-sep {

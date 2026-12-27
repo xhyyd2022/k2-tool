@@ -57,6 +57,7 @@ const powerSummary = computed(() => {
             'toolbar-status--paused': deviceStore.isConnected && !dataStore.isRecording,
           }">
             <span class="toolbar-status-dot"></span>
+            <span>{{ !deviceStore.isConnected ? '未连接' : (dataStore.isRecording ? '录制中' : '已暂停') }}</span>
           </span>
         </div>
         <div class="toolbar-actions">
@@ -127,51 +128,51 @@ const powerSummary = computed(() => {
 </template>
 
 <style scoped>
-.voltage-view { display: grid; grid-template-columns: 1fr 248px; gap: var(--sp-3); height: 100%; }
+.voltage-view { display: grid; grid-template-columns: 1fr 266px; gap: var(--sp-3); height: 100%; min-height: 0; }
 
 /* 图表区域 */
 .chart-area {
   background: var(--surface-card); border: 1px solid var(--hairline); border-radius: var(--r-lg);
-  padding: var(--sp-3); display: flex; flex-direction: column; overflow: hidden;
+  padding: var(--sp-3); display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--shadow-card);
 }
 .chart-toolbar { display: flex; justify-content: space-between; align-items: center; margin-bottom: var(--sp-2); gap: var(--sp-2); }
 .chart-title-wrap { display: flex; align-items: center; gap: var(--sp-2); }
 .chart-title { font-size: 13px; font-weight: 600; color: var(--ink); }
-.toolbar-status { display: inline-flex; align-items: center; justify-content: center; width: 10px; height: 10px; border-radius: 50%; }
-.toolbar-status--idle { background: var(--muted-soft); }
-.toolbar-status--recording { background: var(--semantic-success); }
-.toolbar-status--paused { background: var(--semantic-warning); }
+.toolbar-status { display: inline-flex; align-items: center; gap: 5px; font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: var(--r-pill); }
+.toolbar-status--idle { background: var(--surface-strong); color: var(--muted); }
+.toolbar-status--recording { background: var(--semantic-success-soft); color: var(--semantic-success); }
+.toolbar-status--paused { background: var(--semantic-warning-soft); color: var(--semantic-warning); }
 .toolbar-status-dot { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.toolbar-actions { display: flex; gap: var(--sp-2); }
+.toolbar-actions { display: flex; gap: 6px; }
 
-.tbtn { font-size: 11px; font-weight: 500; padding: 3px 8px; border-radius: var(--r-xs); border: 1px solid var(--hairline); background: var(--surface-card); color: var(--body); cursor: pointer; transition: all 0.12s; }
-.tbtn:hover { border-color: var(--primary); color: var(--primary); }
+.tbtn { font-size: 11px; font-weight: 500; padding: 3px 9px; border-radius: var(--r-xs); border: 1px solid var(--hairline); background: var(--surface-card); color: var(--body); cursor: pointer; transition: all 0.12s; }
+.tbtn:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
 
-/* 右侧面板 */
-.side-panel { display: flex; flex-direction: column; gap: var(--sp-3); overflow-y: auto; }
-.cards-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); }
+/* 右侧面板：紧凑垂直节奏确保 1200x720 下完整可见 */
+.side-panel { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; min-height: 0; }
+.cards-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 
 /* 选区均值 */
-.avg-card { background: var(--surface-card); border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: var(--sp-3); }
-.avg-label { font-size: 10px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: var(--sp-2); }
-.avg-row { display: flex; gap: var(--sp-3); }
-.avg-item { display: flex; align-items: center; gap: 4px; }
-.avg-key { font-size: 10px; color: var(--muted-soft); font-weight: 600; }
-.avg-val { font-size: 13px; font-weight: 700; transition: color 0.15s; }
-.avg-item--dim { opacity: 0.5; }
+.avg-card { background: var(--surface-card); border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 9px 12px; box-shadow: var(--shadow-card); }
+.avg-label { font-size: 10px; font-weight: 600; color: var(--muted); letter-spacing: 0.4px; margin-bottom: 5px; }
+.avg-row { display: flex; justify-content: space-between; gap: 6px; }
+.avg-item { display: flex; align-items: baseline; gap: 3px; }
+.avg-key { font-size: 10px; color: var(--muted); font-weight: 600; }
+.avg-val { font-size: 12px; font-weight: 700; transition: color 0.15s; }
+.avg-item--dim { opacity: 0.45; }
 
 /* 档位信息卡片 */
-.pdo-card { background: var(--surface-card); border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: var(--sp-3); cursor: pointer; transition: all 0.15s; }
-.pdo-card:hover { box-shadow: var(--shadow-hover); }
-.pdo-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--sp-2); }
-.pdo-label { font-size: 12px; font-weight: 600; color: var(--ink); }
-.pdo-arrow { font-size: 16px; color: var(--muted-soft); }
+.pdo-card { background: var(--surface-card); border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 9px 12px; cursor: pointer; transition: border-color 0.15s, box-shadow 0.15s; box-shadow: var(--shadow-card); }
+.pdo-card:hover { border-color: var(--primary-border); box-shadow: var(--shadow-hover); }
+.pdo-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.pdo-label { font-size: 11px; font-weight: 600; color: var(--ink); }
+.pdo-arrow { font-size: 15px; color: var(--muted); line-height: 1; }
 .pdo-summary { font-size: 11px; color: var(--muted); }
 .pdo-empty { color: var(--muted-soft); }
-.pdo-power-summary { margin-top: var(--sp-1); }
+.pdo-power-summary { margin-top: 2px; }
 .pdo-power-tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.pdo-power-tag { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: var(--r-xs); background: rgba(244,197,168,0.15); color: #b45309; font-family: var(--font-mono); }
-.pdo-power-tag--max { background: color-mix(in srgb, var(--semantic-success) 15%, transparent); color: var(--semantic-success); }
+.pdo-power-tag { font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: var(--r-xs); background: var(--pdo-pps-bg); color: var(--pdo-pps-fg); font-family: var(--font-mono); }
+.pdo-power-tag--max { background: var(--pdo-batt-bg); color: var(--pdo-batt-fg); }
 
 @media (max-width: 768px) { .voltage-view { grid-template-columns: 1fr; } }
 </style>

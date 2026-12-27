@@ -1,7 +1,7 @@
 import { onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useDeviceStore, useDataStore, useSettingsStore } from '@/stores'
-import type { DeviceInfo, ElectricalData, ProcessedPacket, ParsedPdo, CableInfo, SourceInfo } from '@/types'
+import type { DeviceInfo, ElectricalData, ProcessedPacket, ParsedPdo, CableInfo, SourceInfo, DbInfo, ElectricalSampleRow } from '@/types'
 
 // 模块级共享状态 — 多个组件调用 useHid() 时共享同一组定时器和标志
 let readTimer: ReturnType<typeof setTimeout> | null = null
@@ -9,31 +9,36 @@ let readActive = false
 let displayTimer: ReturnType<typeof setInterval> | null = null
 let streamTimer: ReturnType<typeof setInterval> | null = null
 let autoConnectTimer: ReturnType<typeof setInterval> | null = null
+let consumerCount = 0
 let errorCount = 0
 const MAX_ERRORS = 50
 
-// 数据读取与 UI 刷新解耦：
-//  - 读取循环（~20ms）只负责让后端解码/缓存，不触碰 Vue 状态
-//  - 显示定时器按固定节拍拉取缓存 → 平滑 → 发布，与真实读取频率无关
 const DISPLAY_INTERVAL = 100
 const STREAM_INTERVAL = 300
 const READ_INTERVAL = 20
 let lastPacketVersion = -1
-// 防止单次 IPC 较慢时定时器重入、堆积重复请求
+let lastPacketIndex = 0
 let electricalBusy = false
 let streamBusy = false
+
+export function resetPacketCursor() {
+  lastPacketVersion = -1
+  lastPacketIndex = 0
+}
 
 export function useHid() {
   const deviceStore = useDeviceStore()
   const dataStore = useDataStore()
   const settingsStore = useSettingsStore()
 
+  consumerCount++
+
   async function scanDevices() {
     try {
       const devices = await invoke<DeviceInfo[]>('hid_list_devices')
       deviceStore.availableDevices = devices
       if (devices.length === 1) {
-        await connectDevice()
+        await connectDevice(devices[0].path)
       } else {
         deviceStore.showDeviceList = true
       }
@@ -42,13 +47,28 @@ export function useHid() {
     }
   }
 
-  async function connectDevice() {
+  async function connectDevice(path?: string) {
     deviceStore.isConnecting = true
     try {
-      const info = await invoke<DeviceInfo>('hid_connect')
+      const info = await invoke<DeviceInfo>('hid_connect', {
+        path: path ?? null,
+        recordingMode: settingsStore.recordingMode,
+        autoSave: settingsStore.autoSaveDb,
+      })
       deviceStore.setDevice(info)
       errorCount = 0
       lastPacketVersion = -1
+      lastPacketIndex = 0
+      if (settingsStore.autoSaveDb) {
+        try {
+          const dbInfo = await invoke<DbInfo>('db_get_info')
+          dataStore.setActiveSession(dbInfo.active_session_id, dbInfo.active_session_uid)
+        } catch {
+          dataStore.setActiveSession(null, null)
+        }
+      } else {
+        dataStore.setActiveSession(null, null)
+      }
       startReadLoop()
       startPoll()
     } catch (e) {
@@ -58,16 +78,17 @@ export function useHid() {
     }
   }
 
-  async function disconnect() {
+  async function disconnect(reason = 'device_disconnect') {
     stopReadLoop()
     stopPoll()
-    try { await invoke('hid_disconnect') } catch (_) {}
+    try { await invoke('hid_disconnect', { reason }) } catch (_) {}
     deviceStore.disconnect()
     dataStore.resetLive()
+    dataStore.setActiveSession(null, null)
+    lastPacketVersion = -1
+    lastPacketIndex = 0
   }
 
-  // HID 读取循环 - 连接后一直运行，后端负责解码
-  // 使用 setTimeout 自调度，避免多个 invoke 排队堆积
   function startReadLoop() {
     stopReadLoop()
     errorCount = 0
@@ -82,13 +103,15 @@ export function useHid() {
           debugEnabled: settingsStore.debugMode,
         })
         errorCount = 0
-      } catch (e) {
+      } catch {
         errorCount++
         if (errorCount >= MAX_ERRORS) {
           stopReadLoop()
           stopPoll()
+          void invoke('hid_disconnect', { reason: 'read_error' }).catch(() => {})
           deviceStore.disconnect()
           dataStore.resetLive()
+          dataStore.setActiveSession(null, null)
           return
         }
       }
@@ -111,15 +134,35 @@ export function useHid() {
     try {
       const elec = await invoke<ElectricalData>('get_electrical')
       if (!elec) return
-      // 原始帧进入 EMA，再把平滑结果发布给实时显示
       dataStore.smoothData(elec)
       dataStore.publishElectrical()
-      // 每秒提交一个图表点（使用发布后的平滑值）
       if (dataStore.shouldCommitChart()) {
         const pauseThreshold = settingsStore.currentThreshold || 0
         const startThreshold = settingsStore.startThreshold || 0
         const delaySeconds = settingsStore.delayPause || 0
         dataStore.addChartPoint(elec, pauseThreshold, startThreshold, settingsStore.recordingMode, delaySeconds)
+        // 默认将每秒采样写入 SQLite（含平滑值、原始值、CC/D+/D-、当前协商档位与录制状态）
+        if (settingsStore.autoSaveDb && dataStore.activeSessionId !== null) {
+          const disp = dataStore.electrical
+          void invoke('db_record_electrical_sample', {
+            sample: {
+              voltage: disp.voltage,
+              current: disp.current,
+              power: disp.power,
+              raw_voltage: elec.voltage,
+              raw_current: elec.current,
+              raw_power: elec.power,
+              cc1: elec.cc1,
+              cc2: elec.cc2,
+              d_plus: elec.d_plus,
+              d_minus: elec.d_minus,
+              active_pdo: dataStore.activePdo || '--',
+              recording_state: dataStore.isRecording
+                ? 'recording'
+                : (dataStore.userPaused || dataStore.recordingPaused ? 'paused' : 'idle'),
+            },
+          }).catch(() => {})
+        }
       }
     } catch (_) {
     } finally {
@@ -142,7 +185,7 @@ export function useHid() {
       const active = await invoke<string>('get_active_pdo')
       if (active && active !== '--') {
         dataStore.setActivePdo(active)
-        dataStore.setHandshake(active) // 后端已格式化: "FIX 12V 3A"
+        dataStore.setHandshake(active)
       }
       const pdoIdx = await invoke<number | null>('get_active_pdo_index')
       if (pdoIdx !== null) {
@@ -155,15 +198,39 @@ export function useHid() {
       const rev = await invoke<string>('get_spec_rev')
       if (rev && rev !== '--') dataStore.setSpecRev(rev)
 
-      // 报文列表可能很大：仅在后端版本号变化时才拉取，避免周期性重复序列化
+      // 报文列表增量拉取：避免每次新包都全量序列化整个历史列表
       const packetVersion = await invoke<number>('get_packet_version')
       if (packetVersion !== lastPacketVersion) {
+        const isFirstSync = lastPacketVersion === -1
         lastPacketVersion = packetVersion
-        const pkts = await invoke<ProcessedPacket[]>('get_packets')
-        if (pkts && pkts.length > 0) {
-          dataStore.setPackets(pkts.map(p => ({
-            index: p.index, time: p.time, name: p.name, raw: p.raw, sop: p.sop, detail: p.detail,
-          })))
+        if (isFirstSync) {
+          const pkts = await invoke<ProcessedPacket[]>('get_packets')
+          if (pkts && pkts.length > 0) {
+            dataStore.setPackets(pkts.map(p => ({
+              index: p.index, time: p.time, name: p.name, raw: p.raw, sop: p.sop, detail: p.detail,
+            })))
+            lastPacketIndex = pkts[pkts.length - 1].index
+          } else {
+            dataStore.setPackets([])
+            lastPacketIndex = 0
+          }
+        } else {
+          const newPkts = await invoke<ProcessedPacket[]>('get_packets_since', { sinceIndex: lastPacketIndex })
+          if (newPkts && newPkts.length > 0) {
+            dataStore.appendPackets(newPkts.map(p => ({
+              index: p.index, time: p.time, name: p.name, raw: p.raw, sop: p.sop, detail: p.detail,
+            })))
+            lastPacketIndex = newPkts[newPkts.length - 1].index
+          } else if (dataStore.packets.length > 0) {
+            // 后端可能执行了 clear_packets，检查是否为空
+            const allPkts = await invoke<ProcessedPacket[]>('get_packets')
+            if (!allPkts || allPkts.length === 0) {
+              dataStore.setPackets([])
+              lastPacketIndex = 0
+            }
+          } else if (lastPacketIndex > 0) {
+            lastPacketIndex = 0
+          }
         }
       }
     } catch (_) {
@@ -172,8 +239,6 @@ export function useHid() {
     }
   }
 
-  // 数据轮询 - 统一读取后端状态，并按显示频率分流
-  // 显示刷新与读取频率解耦：显示固定 10Hz，PD 状态 3Hz
   function startPoll() {
     stopPoll()
     displayTimer = setInterval(() => {
@@ -199,11 +264,9 @@ export function useHid() {
       try {
         const devices = await invoke<DeviceInfo[]>('hid_list_devices')
         if (devices.length === 1) {
-          // 单设备，自动连接
           deviceStore.availableDevices = devices
-          await connectDevice()
+          await connectDevice(devices[0].path)
         } else if (devices.length > 1) {
-          // 多设备，显示选择面板
           deviceStore.availableDevices = devices
           deviceStore.showDeviceList = true
         }
@@ -215,11 +278,97 @@ export function useHid() {
     if (autoConnectTimer) { clearInterval(autoConnectTimer); autoConnectTimer = null }
   }
 
+  // 仅当最后一个调用方卸载时才停止全局定时器，避免子组件卸载中断采集
   onUnmounted(() => {
-    stopReadLoop()
-    stopPoll()
-    stopAutoConnect()
+    consumerCount = Math.max(0, consumerCount - 1)
+    if (consumerCount === 0) {
+      stopReadLoop()
+      stopPoll()
+      stopAutoConnect()
+    }
   })
 
-  return { scanDevices, connectDevice, disconnect, startAutoConnect, stopAutoConnect }
+  /** 页面刷新 (F5) 后从 Rust 后端与 SQLite 恢复完整现场与采集循环 */
+  async function hydrateFromBackend(): Promise<boolean> {
+    let restoredChart = false
+    try {
+      const status = await invoke<DeviceInfo | null>('hid_get_status')
+      if (status) {
+        deviceStore.setDevice(status)
+        try {
+          const dbInfo = await invoke<DbInfo>('db_get_info')
+          dataStore.setActiveSession(dbInfo.active_session_id, dbInfo.active_session_uid)
+          if (dbInfo.active_session_id !== null) {
+            const rows = await invoke<ElectricalSampleRow[]>('db_load_session_samples', {
+              sessionId: dbInfo.active_session_id,
+              limit: 50000,
+              offset: 0,
+            })
+            if (rows && rows.length > 0) {
+              const fmt = (ms: number) => {
+                const sec = Math.max(0, Math.floor(ms / 1000))
+                const h = Math.floor(sec / 3600)
+                const m = Math.floor((sec % 3600) / 60)
+                const s = sec % 60
+                return h > 0
+                  ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+                  : `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
+              }
+              dataStore.chartVoltage = rows.map(r => r.voltage)
+              dataStore.chartCurrent = rows.map(r => r.current)
+              dataStore.chartPower = rows.map(r => r.power)
+              dataStore.chartLabels = rows.map(r => fmt(r.elapsed_ms))
+              restoredChart = true
+            }
+          }
+        } catch { /* ignore db errors */ }
+      }
+
+      // 无论当前是否连接，都从 Rust 内存中恢复保留的电参 / PDO / 线缆 / 充电头 / 报文
+      const elec = await invoke<ElectricalData | null>('get_electrical')
+      if (elec) {
+        dataStore.smoothData(elec)
+        dataStore.publishElectrical()
+      }
+      const pdos = await invoke<ParsedPdo[]>('get_pdos')
+      if (pdos && pdos.length > 0) dataStore.setPdos(pdos)
+
+      const cable = await invoke<CableInfo>('get_cable_info')
+      if (cable) dataStore.setCableInfo(cable)
+
+      const source = await invoke<SourceInfo>('get_source_info')
+      if (source) dataStore.setSourceInfo(source)
+
+      const active = await invoke<string>('get_active_pdo')
+      if (active && active !== '--') {
+        dataStore.setActivePdo(active)
+        dataStore.setHandshake(active)
+      }
+      const pdoIdx = await invoke<number | null>('get_active_pdo_index')
+      if (pdoIdx !== null) dataStore.setActivePdoIndex(pdoIdx)
+
+      const rev = await invoke<string>('get_spec_rev')
+      if (rev && rev !== '--') dataStore.setSpecRev(rev)
+
+      const pktVer = await invoke<number>('get_packet_version')
+      const pkts = await invoke<ProcessedPacket[]>('get_packets')
+      if (pkts && pkts.length > 0) {
+        dataStore.setPackets(pkts.map(p => ({
+          index: p.index, time: p.time, name: p.name, raw: p.raw, sop: p.sop, detail: p.detail,
+        })))
+        lastPacketIndex = pkts[pkts.length - 1].index
+      } else {
+        lastPacketIndex = 0
+      }
+      lastPacketVersion = pktVer
+
+      if (status) {
+        startReadLoop()
+        startPoll()
+      }
+    } catch { /* ignore outside Tauri */ }
+    return restoredChart
+  }
+
+  return { scanDevices, connectDevice, disconnect, hydrateFromBackend, startAutoConnect, stopAutoConnect }
 }

@@ -12,12 +12,12 @@ const resistance = computed(() => {
 })
 
 const vbus = computed(() => {
-  if (!resistance.value) return null
+  if (resistance.value === null) return null
   return resistance.value * 0.6
 })
 
 const gbus = computed(() => {
-  if (!resistance.value) return null
+  if (resistance.value === null) return null
   return resistance.value * 0.4
 })
 </script>
@@ -27,25 +27,25 @@ const gbus = computed(() => {
     <!-- 主线阻 - 大卡片 -->
     <div class="wire-hero">
       <div class="wire-label">线阻</div>
-      <div class="wire-value mono" :class="{ 'wire-na': !resistance }">
-        {{ resistance ? resistance.toFixed(1) : '—' }}
+      <div class="wire-value mono" :class="{ 'wire-na': resistance === null }">
+        {{ resistance !== null ? resistance.toFixed(1) : '--' }}
         <span class="wire-unit">mΩ</span>
       </div>
     </div>
 
-    <!-- ?VBUS / ?GBUS - 并排小卡片 -->
+    <!-- ≈ VBUS / ≈ GBUS - 并排小卡片 -->
     <div class="wire-grid">
       <div class="wire-card">
-        <div class="wire-label">?VBUS</div>
-        <div class="wire-value mono wire-value-sm" :class="{ 'wire-na': !vbus }">
-          {{ vbus ? vbus.toFixed(1) : '—' }}
+        <div class="wire-label">≈ VBUS</div>
+        <div class="wire-value mono wire-value-sm" :class="{ 'wire-na': vbus === null }">
+          {{ vbus !== null ? vbus.toFixed(1) : '--' }}
           <span class="wire-unit">mΩ</span>
         </div>
       </div>
       <div class="wire-card">
-        <div class="wire-label">?GBUS</div>
-        <div class="wire-value mono wire-value-sm" :class="{ 'wire-na': !gbus }">
-          {{ gbus ? gbus.toFixed(1) : '—' }}
+        <div class="wire-label">≈ GBUS</div>
+        <div class="wire-value mono wire-value-sm" :class="{ 'wire-na': gbus === null }">
+          {{ gbus !== null ? gbus.toFixed(1) : '--' }}
           <span class="wire-unit">mΩ</span>
         </div>
       </div>
@@ -73,6 +73,8 @@ const gbus = computed(() => {
 
 /* ---- 主卡片 ---- */
 .wire-hero {
+  position: relative;
+  overflow: hidden;
   background: var(--surface-card);
   border: 1px solid var(--hairline);
   border-radius: var(--r-xl);
@@ -80,9 +82,19 @@ const gbus = computed(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
-  max-width: 300px;
+  gap: 6px;
+  max-width: 340px;
   width: 100%;
+  box-shadow: var(--shadow-card);
+}
+.wire-hero::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: var(--hairline-strong);
 }
 
 .wire-hero .wire-label {
@@ -95,7 +107,7 @@ const gbus = computed(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--sp-3);
-  max-width: 300px;
+  max-width: 340px;
   width: 100%;
 }
 
@@ -107,8 +119,9 @@ const gbus = computed(() => {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 2px;
+  gap: 4px;
   text-align: center;
+  box-shadow: var(--shadow-card);
 }
 
 /* ---- 标签 ---- */
@@ -116,8 +129,7 @@ const gbus = computed(() => {
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.4px;
 }
 
 /* ---- 数值 ---- */
@@ -128,7 +140,7 @@ const gbus = computed(() => {
   line-height: 1.15;
   display: flex;
   align-items: baseline;
-  gap: 2px;
+  gap: 6px;
 }
 
 .wire-value-sm {
@@ -159,12 +171,13 @@ const gbus = computed(() => {
   margin-top: var(--sp-2);
   padding: var(--sp-3) var(--sp-4);
   border: 1px solid var(--hairline);
+  background: var(--surface-card);
   border-radius: var(--r-md);
-  color: var(--muted-soft);
+  color: var(--muted);
   font-size: 11px;
   line-height: 1.6;
-  max-width: 300px;
-  opacity: 0.7;
+  max-width: 340px;
+  width: 100%;
 }
 
 .wire-footer p {

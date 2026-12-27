@@ -18,16 +18,19 @@ const { connectDevice } = useHid()
         <div class="dialog-body" v-if="deviceStore.availableDevices.length > 0">
           <button
             v-for="(dev, i) in deviceStore.availableDevices"
-            :key="i"
+            :key="dev.path || i"
             class="device-item"
-            @click="connectDevice()"
+            @click="connectDevice(dev.path)"
           >
             <div class="device-icon-wrap">
               <Icon icon="mdi:flash-outline" />
             </div>
             <div class="device-info">
               <div class="device-name">{{ dev.product_name }}</div>
-              <div class="device-meta">VID:{{ '0x' + dev.vendor_id.toString(16).toUpperCase() }} PID:{{ '0x' + dev.product_id.toString(16).toUpperCase() }}</div>
+              <div class="device-meta">
+                VID:{{ '0x' + dev.vendor_id.toString(16).toUpperCase() }} PID:{{ '0x' + dev.product_id.toString(16).toUpperCase() }}
+                <template v-if="dev.serial_number"> · SN:{{ dev.serial_number }}</template>
+              </div>
             </div>
             <Icon icon="mdi:chevron-right" class="device-arrow" />
           </button>

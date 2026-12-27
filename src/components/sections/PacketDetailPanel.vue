@@ -24,7 +24,9 @@ function calculatePower(voltage: string, current: string): string {
 /** 查找匹配的 Source Cap PDO（用于电压补全 + 类型修正 + 关联解析标记） */
 function findMatchedPdo(pdo: ParsedPdo, beforeIndex: number): ParsedPdo | null {
   const pkts = dataStore.packets as PacketItem[]
-  for (let i = beforeIndex - 1; i >= 0; i--) {
+  const pos = pkts.findIndex(p => p.index === beforeIndex)
+  const start = pos >= 0 ? pos - 1 : pkts.length - 1
+  for (let i = start; i >= 0; i--) {
     const p = pkts[i]
     if ((p.name === 'Source_Capabilities' || p.name === 'EPR_Source_Capabilities') && p.detail?.pdos) {
       const ref = p.detail.pdos.find(d => d.index === pdo.index)
@@ -99,7 +101,7 @@ function copyRawHex(hex: string) {
             <div class="dc-cell">
               <div class="dc-label">电源角色</div>
               <div class="dc-val">
-                <span class="badge" :class="{ 'badge--src': detail.header.power_role === 'Source', 'badge--snk': detail.header.power_role === 'Sink', 'badge--cable': detail.header.power_role === 'Cable Plug' || detail.header.power_role === 'DFP/UFP' }">
+                <span class="badge" :class="{ 'badge--src': detail.header.power_role === 'Source', 'badge--snk': detail.header.power_role === 'Sink', 'badge--cable': detail.header.power_role === 'Cable Plug' || detail.header.power_role === 'Cable/VPD' || detail.header.power_role === 'DFP/UFP' }">
                   {{ detail.header.power_role }}
                 </span>
               </div>
@@ -107,10 +109,10 @@ function copyRawHex(hex: string) {
             <div class="dc-cell">
               <div class="dc-label">数据角色</div>
               <div class="dc-val">
-                <span v-if="detail.header.data_role !== '-'" class="badge" :class="detail.header.data_role === 'DFP' ? 'badge--dfp' : 'badge--ufp'">
+                <span v-if="detail.header.data_role !== '-' && detail.header.data_role !== '--'" class="badge" :class="detail.header.data_role === 'DFP' ? 'badge--dfp' : 'badge--ufp'">
                   {{ detail.header.data_role }}
                 </span>
-                <span v-else class="badge badge--na">-</span>
+                <span v-else class="badge badge--na">--</span>
               </div>
             </div>
             <div class="dc-cell">
@@ -195,31 +197,57 @@ function copyRawHex(hex: string) {
               <div class="hr"><span class="hb">Type</span><span class="hn"></span><span class="hv">{{ detail.vdm.ama_vdo.cable_type }}</span></div>
               <div class="hr"><span class="hb">Latency</span><span class="hn"></span><span class="hv">{{ detail.vdm.ama_vdo.latency }}</span></div>
               <div class="hr"><span class="hb">MaxV</span><span class="hn"></span><span class="hv">{{ detail.vdm.ama_vdo.max_voltage || '--' }}</span></div>
-              <div class="hr"><span class="hb">InputCur</span><span class="hn"></span><span class="hv">{{ detail.vdm.ama_vdo.input_current }}</span></div>
+              <div class="hr"><span class="hb">InputCur</span><span class="hn"></span><span class="hv">{{ detail.vdm.ama_vdo.input_current || '--' }}</span></div>
             </div>
           </template>
         </div>
 
-        <!-- PDO 解码 -->
+        <!-- PDO / RDO 解码 -->
         <div class="dc" v-if="detail.pdos.length > 0">
-          <div class="dc-name">解码数据对象</div>
-          <template v-for="pdo in detail.pdos" :key="pdo.index">
-            <div v-if="pdo.flags.includes('Requested')" class="pdo-decode pdo-request">
-              <span class="pdo-idx pdo-idx--req">{{ pdo.index }}</span>
-              <span class="pdo-type-tag" :class="'pdo-tag-' + getRequestPdoDisplay(pdo, selectedPacket ?? 0).pdoType.toLowerCase().replace(/\s/g, '-')">{{ getRequestPdoDisplay(pdo, selectedPacket ?? 0).pdoType }}</span>
-              <span v-if="getRequestPdoDisplay(pdo, selectedPacket ?? 0).voltage" class="pdo-voltage">{{ getRequestPdoDisplay(pdo, selectedPacket ?? 0).voltage }}V</span>
-              <span class="pdo-current">{{ pdo.current.includes('W') ? pdo.current : pdo.current + 'A' }}</span>
-              <span v-if="getRequestPdoDisplay(pdo, selectedPacket ?? 0).voltage" class="pdo-power" :class="{ 'power-na': pdo.pdo_type === 'EPR AVS' }">{{ calculatePower(getRequestPdoDisplay(pdo, selectedPacket ?? 0).voltage, pdo.current) }}</span>
-              <span class="pdo-req-badge">Requested</span>
-              <span v-if="getRequestPdoDisplay(pdo, selectedPacket ?? 0).isContextResolved" class="pdo-context-badge" title="电压/类型从 Source_Capabilities 补全">关联解析</span>
+          <div class="dc-name">
+            解码数据对象
+            <span v-if="detail.pdos[0]?.role && detail.pdos[0].role !== 'Request'" class="role-chip">{{ detail.pdos[0].role }}</span>
+          </div>
+          <template v-for="pdo in detail.pdos" :key="`${pdo.index}-${pdo.raw}`">
+            <div v-if="pdo.flags.includes('Requested')" class="pdo-item-block pdo-request">
+              <div class="pdo-decode">
+                <span class="pdo-idx pdo-idx--req">{{ pdo.index }}</span>
+                <span class="pdo-type-tag" :class="'pdo-tag-' + getRequestPdoDisplay(pdo, selectedPacket ?? 0).pdoType.toLowerCase().replace(/\s/g, '-')">{{ getRequestPdoDisplay(pdo, selectedPacket ?? 0).pdoType }}</span>
+                <span v-if="getRequestPdoDisplay(pdo, selectedPacket ?? 0).voltage" class="pdo-voltage">{{ getRequestPdoDisplay(pdo, selectedPacket ?? 0).voltage }}V</span>
+                <span class="pdo-current">{{ pdo.current.includes('W') ? pdo.current : pdo.current + 'A' }}</span>
+                <span v-if="getRequestPdoDisplay(pdo, selectedPacket ?? 0).voltage" class="pdo-power">{{ pdo.max_power ? `${Math.round(pdo.max_power)}W` : calculatePower(getRequestPdoDisplay(pdo, selectedPacket ?? 0).voltage, pdo.current) }}</span>
+                <span class="pdo-req-badge">Requested</span>
+                <span v-if="getRequestPdoDisplay(pdo, selectedPacket ?? 0).isContextResolved" class="pdo-context-badge" title="电压/类型从 Source_Capabilities 补全">关联解析</span>
+              </div>
+              <div v-if="pdo.flags.length" class="pdo-flags">
+                <span v-for="f in pdo.flags.filter(x => x !== 'Requested')" :key="f" class="pdo-f">{{ f }}</span>
+                <span class="pdo-raw mono">{{ pdo.raw }}</span>
+              </div>
+              <div v-if="pdo.rdo_detail" class="rdo-grid mono">
+                <span v-if="pdo.rdo_detail.output_voltage !== null">Vout: <b>{{ pdo.rdo_detail.output_voltage.toFixed(2) }}V</b></span>
+                <span v-if="pdo.rdo_detail.op_current !== null">OpI: <b>{{ pdo.rdo_detail.op_current.toFixed(2) }}A</b></span>
+                <span v-if="pdo.rdo_detail.max_current !== null">MaxI: <b>{{ pdo.rdo_detail.max_current.toFixed(2) }}A</b></span>
+                <span v-if="pdo.rdo_detail.op_power !== null">OpP: <b>{{ pdo.rdo_detail.op_power.toFixed(2) }}W</b></span>
+                <span v-if="pdo.rdo_detail.max_power !== null">MaxP: <b>{{ pdo.rdo_detail.max_power.toFixed(2) }}W</b></span>
+                <span>Mismatch: <b>{{ pdo.rdo_detail.cap_mismatch ? 'Yes' : 'No' }}</b></span>
+                <span>USBComm: <b>{{ pdo.rdo_detail.usb_comm ? 'Yes' : 'No' }}</b></span>
+                <span>NoSusp: <b>{{ pdo.rdo_detail.no_suspend ? 'Yes' : 'No' }}</b></span>
+                <span>EPR: <b>{{ pdo.rdo_detail.epr_capable ? 'Yes' : 'No' }}</b></span>
+              </div>
             </div>
-            <div v-else class="pdo-decode" :class="{ 'pdo-zero': pdo.raw === '0x00000000' }">
-              <span class="pdo-idx">{{ pdo.index }}</span>
-              <span class="pdo-type-tag" :class="'pdo-tag-' + pdo.pdo_type.toLowerCase().replace(/\s/g, '-')">{{ pdo.pdo_type }}</span>
-              <span class="pdo-voltage">{{ pdo.voltage }}V</span>
-              <span class="pdo-current">{{ pdo.current.includes('W') ? pdo.current : pdo.current + 'A' }}</span>
-              <span v-if="pdo.pdo_type !== 'EPR AVS'" class="pdo-power">{{ calculatePower(pdo.voltage, pdo.current) }}</span>
-              <span v-else class="pdo-power">{{ pdo.current }}</span>
+            <div v-else class="pdo-item-block" :class="{ 'pdo-zero': pdo.raw === '0x00000000' }">
+              <div class="pdo-decode">
+                <span class="pdo-idx">{{ pdo.index }}</span>
+                <span class="pdo-type-tag" :class="'pdo-tag-' + pdo.pdo_type.toLowerCase().replace(/\s/g, '-')">{{ pdo.pdo_type }}</span>
+                <span class="pdo-voltage">{{ pdo.voltage }}V</span>
+                <span class="pdo-current">{{ pdo.current.includes('W') ? pdo.current : pdo.current + 'A' }}</span>
+                <span class="pdo-power">{{ pdo.max_power ? `${Math.round(pdo.max_power)}W` : (pdo.pdo_type === 'EPR AVS' ? pdo.current : calculatePower(pdo.voltage, pdo.current)) }}</span>
+                <span class="pdo-raw mono">{{ pdo.raw }}</span>
+              </div>
+              <div v-if="pdo.flags.length || pdo.description" class="pdo-flags">
+                <span v-for="f in pdo.flags" :key="f" class="pdo-f">{{ f }}</span>
+                <span v-if="pdo.peak_current" class="pdo-peak" :title="pdo.peak_current">{{ pdo.peak_current }}</span>
+              </div>
             </div>
           </template>
         </div>
@@ -249,69 +277,71 @@ function copyRawHex(hex: string) {
 </template>
 
 <style scoped>
-.detail-panel { background: var(--surface-card); border: 1px solid var(--hairline); border-radius: var(--r-lg); display: flex; flex-direction: column; overflow: hidden; }
-.dp-header { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.5px; text-transform: uppercase; padding: var(--sp-3); border-bottom: 1px solid var(--hairline-soft); flex-shrink: 0; }
+.detail-panel { background: var(--surface-card); border: 1px solid var(--hairline); border-radius: var(--r-lg); display: flex; flex-direction: column; overflow: hidden; box-shadow: var(--shadow-card); }
+.dp-header { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.4px; padding: var(--sp-3); border-bottom: 1px solid var(--hairline-soft); flex-shrink: 0; }
 .dp-scroll { flex: 1; overflow-y: auto; padding: var(--sp-3); }
-.dp-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: var(--sp-2); color: var(--muted-soft); }
+.dp-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: var(--sp-2); color: var(--muted); }
 .empty-icon { font-size: 32px; }
 
-.dc { border: 1px solid var(--hairline-soft); border-radius: var(--r-md); padding: var(--sp-3); margin-bottom: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); overflow: hidden; word-break: break-word; }
+.dc { border: 1px solid var(--hairline); border-radius: var(--r-md); padding: var(--sp-3); margin-bottom: var(--sp-3); display: flex; flex-direction: column; gap: var(--sp-2); overflow: hidden; word-break: break-word; background: var(--surface-card); }
 .dc-head { padding-bottom: var(--sp-2); border-bottom: 1px solid var(--hairline-soft); }
-.dc-name { font-size: 13px; font-weight: 600; color: var(--ink); text-transform: uppercase; letter-spacing: 0.03em; }
-.dc-meta { font-size: 11px; color: var(--muted-soft); margin-top: 2px; }
+.dc-name { font-size: 13px; font-weight: 600; color: var(--ink); letter-spacing: 0.01em; }
+.dc-meta { font-size: 11px; color: var(--muted); margin-top: 2px; font-family: var(--font-mono); }
 
-.dc-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); }
-.dc-cell { background: rgba(0,0,0,0.02); border: 1px solid var(--hairline-soft); border-radius: var(--r-sm); padding: var(--sp-2); }
-.dc-label { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.3px; margin-bottom: 2px; }
+.dc-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); }
+.dc-cell { background: var(--canvas-soft); border: 1px solid var(--hairline-soft); border-radius: var(--r-sm); padding: 7px 9px; }
+.dc-label { font-size: 10px; color: var(--muted); letter-spacing: 0.2px; margin-bottom: 2px; }
 .dc-val { font-size: 12px; font-weight: 600; color: var(--ink); font-family: var(--font-mono); }
 
-.badge { font-size: 10px; font-weight: 600; padding: 2px 8px; border-radius: var(--r-pill); }
-.badge--src { background: rgba(210,153,34,0.15); color: #b45309; }
-.badge--snk { background: rgba(88,166,255,0.15); color: #2563eb; }
-.badge--dfp { background: rgba(168,200,232,0.2); color: #2563eb; }
-.badge--ufp { background: rgba(167,229,211,0.2); color: #16a34a; }
-.badge--cable { background: rgba(200,184,224,0.15); color: #7c3aed; }
-.badge--na { background: rgba(0,0,0,0.04); color: var(--muted-soft); }
+.badge { font-size: 10px; font-weight: 600; padding: 2px 7px; border-radius: var(--r-pill); }
+.badge--src { background: var(--pdo-epr-fixed-bg); color: var(--pdo-epr-fixed-fg); }
+.badge--snk { background: var(--pdo-fixed-bg); color: var(--pdo-fixed-fg); }
+.badge--dfp { background: var(--pdo-fixed-bg); color: var(--pdo-fixed-fg); }
+.badge--ufp { background: var(--pdo-batt-bg); color: var(--pdo-batt-fg); }
+.badge--cable { background: var(--pdo-avs-bg); color: var(--pdo-avs-fg); }
+.badge--na { background: var(--surface-strong); color: var(--muted-soft); }
 
-.header-raw { font-size: 11px; font-weight: 400; color: var(--muted-soft); font-family: var(--font-mono); }
-.no-payload { font-size: 12px; color: var(--muted-soft); padding: 4px 0; }
+.header-raw { font-size: 11px; font-weight: 500; color: var(--muted); font-family: var(--font-mono); margin-left: 6px; }
+.no-payload { font-size: 12px; color: var(--muted); padding: 4px 0; }
 
 .ht { display: flex; flex-direction: column; }
-.hr { display: grid; grid-template-columns: 60px 1fr 70px; gap: var(--sp-1); padding: 2px 0; font-size: 11px; }
+.hr { display: grid; grid-template-columns: 64px 108px 1fr; gap: 8px; padding: 4px 0; font-size: 11px; align-items: baseline; }
 .hr + .hr { border-top: 1px solid var(--hairline-soft); }
-.hb { color: var(--muted-soft); font-size: 10px; }
+.hb { color: var(--muted); font-size: 10px; font-family: var(--font-mono); }
 .hn { color: var(--body); }
-.hv { color: var(--ink); font-weight: 500; text-align: right; }
+.hv { color: var(--ink); font-weight: 600; text-align: right; font-family: var(--font-mono); min-width: 0; overflow-wrap: anywhere; }
 
-.pdo-decode { display: flex; align-items: center; gap: var(--sp-2); padding: 4px 0; border-bottom: 1px solid var(--hairline-soft); font-size: 12px; flex-wrap: wrap; }
-.pdo-decode:last-child { border-bottom: none; }
-.pdo-idx { width: 20px; height: 20px; border-radius: 50%; background: var(--canvas-soft); border: 1px solid var(--hairline); display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600; color: var(--muted); flex-shrink: 0; }
-.pdo-type-tag { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 3px; background: rgba(168,200,232,0.15); color: #2563eb; }
-.pdo-tag-fixed { background: rgba(168,200,232,0.15); color: #2563eb; }
-.pdo-tag-epr-fixed { background: rgba(251,191,36,0.14); color: #b45309; }
-.pdo-tag-spr-pps { background: rgba(244,197,168,0.15); color: #b45309; }
-.pdo-tag-epr-avs { background: rgba(200,184,224,0.15); color: #7c3aed; }
-.pdo-tag-battery { background: rgba(167,229,211,0.15); color: #16a34a; }
-.pdo-tag-variable { background: rgba(232,184,196,0.15); color: #db2777; }
-.pdo-tag-invalid { background: rgba(156,163,175,0.12); color: var(--muted-soft); text-decoration: line-through; }
-.pdo-tag-reserved { background: rgba(156,163,175,0.12); color: var(--muted-soft); }
-.pdo-voltage { font-family: var(--font-mono); color: var(--ink); }
+.pdo-item-block { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; border-bottom: 1px solid var(--hairline-soft); }
+.pdo-item-block:last-child { border-bottom: none; }
+.pdo-decode { display: flex; align-items: center; gap: var(--sp-2); font-size: 12px; flex-wrap: wrap; }
+.pdo-flags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-left: 28px; }
+.pdo-f { font-size: 9px; font-weight: 600; padding: 1px 5px; border-radius: 3px; background: var(--surface-strong); color: var(--muted); }
+.pdo-raw { font-size: 9px; color: var(--muted-soft); margin-left: auto; }
+.pdo-peak { font-size: 9px; color: var(--muted); }
+.role-chip { font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: var(--r-pill); background: var(--surface-strong); color: var(--muted); margin-left: 6px; vertical-align: middle; }
+.rdo-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px 8px; padding: 5px 8px; margin-left: 28px; background: var(--surface-card); border: 1px solid var(--hairline-soft); border-radius: var(--r-xs); font-size: 10px; color: var(--muted); }
+.rdo-grid b { color: var(--ink); font-weight: 600; }
+.pdo-idx { width: 20px; height: 20px; border-radius: 50%; background: var(--canvas-soft); border: 1px solid var(--hairline-strong); display: flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 600; color: var(--body); flex-shrink: 0; }
+.pdo-type-tag { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 3px; background: var(--pdo-fixed-bg); color: var(--pdo-fixed-fg); }
+.pdo-tag-fixed { background: var(--pdo-fixed-bg); color: var(--pdo-fixed-fg); }
+.pdo-tag-epr-fixed { background: var(--pdo-epr-fixed-bg); color: var(--pdo-epr-fixed-fg); }
+.pdo-tag-spr-pps { background: var(--pdo-pps-bg); color: var(--pdo-pps-fg); }
+.pdo-tag-epr-avs { background: var(--pdo-avs-bg); color: var(--pdo-avs-fg); }
+.pdo-tag-battery { background: var(--pdo-batt-bg); color: var(--pdo-batt-fg); }
+.pdo-tag-variable { background: var(--pdo-var-bg); color: var(--pdo-var-fg); }
+.pdo-tag-invalid { background: var(--surface-strong); color: var(--muted-soft); text-decoration: line-through; }
+.pdo-tag-reserved { background: var(--surface-strong); color: var(--muted-soft); }
+.pdo-voltage { font-family: var(--font-mono); color: var(--color-voltage); font-weight: 600; }
 .pdo-current { font-family: var(--font-mono); color: var(--body); }
-.pdo-power { font-weight: 600; color: var(--color-power); font-family: var(--font-mono); }
-.pdo-zero { opacity: 0.3; }
-.pdo-flags { display: flex; gap: 3px; }
-.pdo-f { font-size: 9px; padding: 1px 4px; border-radius: 3px; background: rgba(0,0,0,0.04); color: var(--muted); }
+.pdo-power { font-weight: 700; color: var(--color-power); font-family: var(--font-mono); }
+.pdo-zero { opacity: 0.35; }
 
-.pdo-request { background: rgba(88,166,255,0.06); border-radius: var(--r-sm); padding: 4px var(--sp-2); }
-.pdo-idx--req { background: rgba(88,166,255,0.2); border-color: rgba(88,166,255,0.3); color: #2563eb; }
-.pdo-req-badge { font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 3px; background: rgba(88,166,255,0.15); color: #2563eb; white-space: nowrap; }
-.pdo-context-badge { font-size: 9px; font-weight: 500; padding: 1px 6px; border-radius: 3px; background: rgba(200,184,224,0.15); color: #7c3aed; white-space: nowrap; }
+.pdo-request { background: var(--primary-soft); border: 1px solid var(--primary-border); border-radius: var(--r-sm); padding: 5px var(--sp-2); }
+.pdo-idx--req { background: var(--pdo-fixed-bg); border-color: var(--primary-border); color: var(--pdo-fixed-fg); }
+.pdo-req-badge { font-size: 9px; font-weight: 600; padding: 1px 6px; border-radius: 3px; background: var(--pdo-fixed-bg); color: var(--pdo-fixed-fg); white-space: nowrap; }
+.pdo-context-badge { font-size: 9px; font-weight: 500; padding: 1px 6px; border-radius: 3px; background: var(--pdo-avs-bg); color: var(--pdo-avs-fg); white-space: nowrap; }
 
 .copy-btn { font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: var(--r-xs); border: 1px solid var(--hairline); background: var(--surface-card); color: var(--body); cursor: pointer; display: flex; align-items: center; gap: 3px; transition: all 0.12s; }
-.copy-btn:hover { border-color: var(--primary); color: var(--primary); }
-.raw-hex-text { font-family: var(--font-mono); font-size: 11px; color: var(--body); line-height: 1.6; white-space: pre-wrap; word-break: break-all; background: rgba(0,0,0,0.02); padding: var(--sp-2); border-radius: var(--r-sm); border: 1px solid var(--hairline-soft); margin: var(--sp-2) 0 0; }
-
-[data-theme='dark'] .dc-cell { background: rgba(255,255,255,0.03); }
-[data-theme='dark'] .raw-hex-text { background: rgba(255,255,255,0.03); }
-[data-theme='dark'] .pdo-f { background: rgba(255,255,255,0.06); }
+.copy-btn:hover { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+.raw-hex-text { font-family: var(--font-mono); font-size: 11px; color: var(--body); line-height: 1.6; white-space: pre-wrap; word-break: break-all; background: var(--canvas-soft); padding: var(--sp-2); border-radius: var(--r-sm); border: 1px solid var(--hairline-soft); margin: var(--sp-2) 0 0; }
 </style>

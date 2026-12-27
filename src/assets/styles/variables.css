@@ -1,65 +1,153 @@
 :root {
+  /* === 中性表面与边框（浅色：无色极简风格） === */
   --canvas: #f5f5f5;
   --canvas-soft: #fafafa;
   --surface-card: #ffffff;
-  --surface-strong: #f0efed;
-  --surface-hover: #f8f7f6;
-  --hairline: #e7e5e4;
-  --hairline-soft: #f0efed;
-  --hairline-strong: #d6d3d1;
-  --ink: #0c0a09;
-  --body: #4e4e4e;
-  --body-strong: #292524;
-  --muted: #777169;
-  --muted-soft: #a8a29e;
+  --surface-strong: #f0f0f0;
+  --surface-hover: #f4f4f5;
+  --hairline: #e4e4e7;
+  --hairline-soft: #f0f0f2;
+  --hairline-strong: #d4d4d8;
+
+  /* === 文本层级（保持无色且提升对比度） === */
+  --ink: #09090b;
+  --body: #3f3f46;
+  --body-strong: #27272a;
+  --muted: #52525b;
+  --muted-soft: #71717a;
+
+  /* === 控件主色（中性深灰，无色倾向） === */
+  --primary: #27272a;
+  --primary-active: #09090b;
+  --primary-soft: rgba(24, 24, 27, 0.06);
+  --primary-border: #d4d4d8;
   --on-primary: #ffffff;
-  --primary: #525252;
-  --primary-active: #3a3a3a;
-  --color-voltage: #58a6ff;
-  --color-current: #f85149;
-  --color-power: #d29922;
-  --color-handshake: #4ade80;
-  --gradient-mint: #a7e5d3;
-  --gradient-peach: #f4c5a8;
-  --gradient-lavender: #c8b8e0;
-  --gradient-sky: #a8c8e8;
-  --gradient-rose: #e8b8c4;
+
+  /* === 数据点缀色（仅用于曲线、数值与协议徽章） === */
+  --color-voltage: #2563eb;
+  --color-current: #dc2626;
+  --color-power: #b45309;
+  --color-handshake: #16a34a;
+  --color-voltage-soft: rgba(37, 99, 235, 0.10);
+  --color-current-soft: rgba(220, 38, 38, 0.10);
+  --color-power-soft: rgba(180, 83, 9, 0.10);
+
+  /* === PDO 类型与角色语义色（浅色高对比） === */
+  --pdo-fixed-fg: #1d4ed8;
+  --pdo-fixed-bg: rgba(37, 99, 235, 0.10);
+  --pdo-epr-fixed-fg: #92400e;
+  --pdo-epr-fixed-bg: rgba(217, 119, 6, 0.14);
+  --pdo-pps-fg: #c2410c;
+  --pdo-pps-bg: rgba(234, 88, 12, 0.12);
+  --pdo-avs-fg: #6d28d9;
+  --pdo-avs-bg: rgba(124, 58, 237, 0.12);
+  --pdo-batt-fg: #15803d;
+  --pdo-batt-bg: rgba(22, 163, 74, 0.12);
+  --pdo-var-fg: #be185d;
+  --pdo-var-bg: rgba(219, 39, 119, 0.12);
+
+  /* === 装饰色条（PdoModal 左侧指示条） === */
+  --gradient-mint: #16a34a;
+  --gradient-peach: #ea580c;
+  --gradient-lavender: #7c3aed;
+  --gradient-sky: #2563eb;
+  --gradient-rose: #db2777;
+
+  /* === 状态语义色 === */
   --semantic-error: #dc2626;
+  --semantic-error-soft: rgba(220, 38, 38, 0.10);
   --semantic-success: #16a34a;
-  --semantic-warning: #f59e0b;
-  --shadow-card: 0 1px 2px rgba(0,0,0,0.04);
-  --shadow-hover: 0 4px 12px rgba(0,0,0,0.06);
-  --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
-  --r-xs: 4px; --r-sm: 6px; --r-md: 8px; --r-lg: 12px; --r-xl: 16px; --r-pill: 9999px;
-  --titlebar-h: 36px; --sidebar-w: 72px; --statusbar-h: 32px;
-  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
-  --font-mono: 'JetBrains Mono', 'Fira Code', monospace;
+  --semantic-success-soft: rgba(22, 163, 74, 0.12);
+  --semantic-warning: #d97706;
+  --semantic-warning-soft: rgba(217, 119, 6, 0.14);
+
+  /* === 阴影、间距、圆角、尺寸 === */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-hover: 0 4px 12px rgba(0, 0, 0, 0.07);
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 20px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+  --r-xs: 4px;
+  --r-sm: 6px;
+  --r-md: 8px;
+  --r-lg: 12px;
+  --r-xl: 16px;
+  --r-pill: 9999px;
+  --titlebar-h: 36px;
+  --sidebar-w: 72px;
+  --statusbar-h: 32px;
+
+  /* === 字体 === */
+  --font-sans: 'Inter', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Fira Code', Consolas, monospace;
 }
 
 [data-theme='dark'] {
+  /* === 中性表面与边框（深色：纯中性炭灰，无蓝偏） === */
   --canvas: #0d0d0d;
   --canvas-soft: #141414;
   --surface-card: #1a1a1a;
-  --surface-strong: #222222;
-  --surface-hover: #252525;
-  --hairline: #2a2a2a;
-  --hairline-soft: #1e1e1e;
-  --hairline-strong: #383838;
-  --ink: #e8e8e8;
-  --body: #a0a0a0;
-  --body-strong: #c8c8c8;
-  --muted: #666666;
-  --muted-soft: #484848;
-  --primary: #d0d0d0;
+  --surface-strong: #262626;
+  --surface-hover: #222222;
+  --hairline: #2e2e2e;
+  --hairline-soft: #232323;
+  --hairline-strong: #3f3f46;
+
+  /* === 文本层级（深色高对比中性灰） === */
+  --ink: #f4f4f5;
+  --body: #d4d4d8;
+  --body-strong: #e4e4e7;
+  --muted: #a1a1aa;
+  --muted-soft: #71717a;
+
+  /* === 控件主色（中性浅灰，无色倾向） === */
+  --primary: #e4e4e7;
   --primary-active: #ffffff;
-  --on-primary: #0d0d0d;
+  --primary-soft: rgba(255, 255, 255, 0.08);
+  --primary-border: #3f3f46;
+  --on-primary: #09090b;
+
+  /* === 数据点缀色（深色清晰辨识） === */
   --color-voltage: #60a5fa;
   --color-current: #f87171;
   --color-power: #fbbf24;
   --color-handshake: #4ade80;
-  --semantic-error: #ef4444;
-  --semantic-success: #22c55e;
-  --semantic-warning: #f59e0b;
-  --shadow-card: 0 1px 3px rgba(0,0,0,0.4);
-  --shadow-hover: 0 4px 16px rgba(0,0,0,0.5);
+  --color-voltage-soft: rgba(96, 165, 250, 0.14);
+  --color-current-soft: rgba(248, 113, 113, 0.14);
+  --color-power-soft: rgba(251, 191, 36, 0.14);
+
+  /* === PDO 类型与角色语义色（深色高对比文字） === */
+  --pdo-fixed-fg: #93c5fd;
+  --pdo-fixed-bg: rgba(59, 130, 246, 0.16);
+  --pdo-epr-fixed-fg: #fcd34d;
+  --pdo-epr-fixed-bg: rgba(245, 158, 11, 0.16);
+  --pdo-pps-fg: #fdba74;
+  --pdo-pps-bg: rgba(249, 115, 22, 0.16);
+  --pdo-avs-fg: #c4b5fd;
+  --pdo-avs-bg: rgba(139, 92, 246, 0.18);
+  --pdo-batt-fg: #86efac;
+  --pdo-batt-bg: rgba(34, 197, 94, 0.16);
+  --pdo-var-fg: #f9a8d4;
+  --pdo-var-bg: rgba(236, 72, 153, 0.16);
+
+  --gradient-mint: #22c55e;
+  --gradient-peach: #f97316;
+  --gradient-lavender: #8b5cf6;
+  --gradient-sky: #3b82f6;
+  --gradient-rose: #ec4899;
+
+  /* === 状态语义色 === */
+  --semantic-error: #f87171;
+  --semantic-error-soft: rgba(248, 113, 113, 0.15);
+  --semantic-success: #4ade80;
+  --semantic-success-soft: rgba(74, 222, 128, 0.14);
+  --semantic-warning: #fbbf24;
+  --semantic-warning-soft: rgba(251, 191, 36, 0.15);
+
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.4);
+  --shadow-hover: 0 4px 16px rgba(0, 0, 0, 0.5);
 }

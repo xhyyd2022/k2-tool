@@ -1,13 +1,58 @@
 <script setup lang="ts">
+import { ref, onMounted } from 'vue'
 import { useSettingsStore } from '@/stores'
 import { useExport } from '@/composables/useExport'
 import { useToast } from '@/composables/useToast'
 import { Icon } from '@iconify/vue'
 import { invoke } from '@tauri-apps/api/core'
+import { save } from '@tauri-apps/plugin-dialog'
+import type { DbInfo } from '@/types'
 
 const settingsStore = useSettingsStore()
 const { chooseExportPath } = useExport()
 const toast = useToast()
+const dbInfo = ref<DbInfo | null>(null)
+const settingsPath = ref('')
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+
+async function loadDbInfo() {
+  try {
+    dbInfo.value = await invoke<DbInfo>('db_get_info')
+  } catch { /* ignore */ }
+  try {
+    settingsPath.value = await invoke<string>('settings_get_path')
+  } catch { /* ignore */ }
+}
+
+async function openDbFolder() {
+  try {
+    await invoke('db_open_folder')
+  } catch (e) {
+    toast.error(`打开目录失败：${String(e)}`)
+  }
+}
+
+async function backupDb() {
+  const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+  const path = await save({
+    defaultPath: `k2-records-backup-${ts}.db`,
+    filters: [{ name: 'SQLite Database', extensions: ['db'] }],
+  })
+  if (!path) return
+  try {
+    await invoke('db_backup', { path })
+    toast.success('SQLite 数据库备份完成')
+  } catch (e) {
+    toast.error(`备份失败：${String(e)}`)
+  }
+}
+
+onMounted(() => { void loadDbInfo() })
 
 async function openDevTools() {
   if (!settingsStore.debugMode) return
@@ -36,6 +81,34 @@ function resetToDefaults() {
           <button class="btn-opt" :class="{ 'btn-opt--active': settingsStore.theme === 'light' }" @click="settingsStore.theme = 'light'">亮色</button>
           <button class="btn-opt" :class="{ 'btn-opt--active': settingsStore.theme === 'dark' }" @click="settingsStore.theme = 'dark'">暗色</button>
         </div>
+      </div>
+
+      <div class="setting-divider"></div>
+      <div class="box-title">数据存储（SQLite）</div>
+
+      <div class="setting-row">
+        <span class="setting-key">默认自动记录</span>
+        <button class="toggle" :class="{ 'toggle--on': settingsStore.autoSaveDb }" @click="settingsStore.autoSaveDb = !settingsStore.autoSaveDb">
+          <span class="toggle-knob"></span>
+        </button>
+      </div>
+      <div class="setting-hint">
+        自动将电参、PD 报文、协商/线缆快照与事件写入本地 SQLite（可追溯）
+      </div>
+
+      <div class="setting-row" v-if="dbInfo">
+        <span class="setting-key">数据库统计</span>
+        <span class="db-meta mono">{{ dbInfo.session_count }} 会话 · {{ formatBytes(dbInfo.size_bytes) }}</span>
+      </div>
+      <div class="setting-hint mono db-path" v-if="dbInfo" :title="dbInfo.path">{{ dbInfo.path }}</div>
+
+      <div class="setting-row">
+        <button class="devtools-btn" @click="openDbFolder">
+          <Icon icon="mdi:folder-outline" /> 打开数据库目录
+        </button>
+        <button class="devtools-btn" @click="backupDb">
+          <Icon icon="mdi:database-export-outline" /> 备份 DB
+        </button>
       </div>
 
       <div class="setting-divider"></div>
@@ -81,12 +154,13 @@ function resetToDefaults() {
           恢复默认
         </button>
       </div>
+      <div class="setting-hint mono db-path" v-if="settingsPath" :title="settingsPath">配置文件：{{ settingsPath }}</div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.settings-view { max-width: 420px; width: 100%; }
+.settings-view { max-width: 560px; width: 100%; margin: 0 auto; padding-top: var(--sp-2); }
 
 .settings-card {
   background: var(--surface-card);
@@ -95,18 +169,21 @@ function resetToDefaults() {
   padding: var(--sp-5);
   display: flex;
   flex-direction: column;
-  gap: var(--sp-4);
+  gap: var(--sp-3);
+  box-shadow: var(--shadow-card);
 }
 
 .box-title {
   font-size: 11px; font-weight: 600; color: var(--muted);
-  letter-spacing: 0.5px; text-transform: uppercase;
+  letter-spacing: 0.4px;
 }
 
-.setting-row { display: flex; justify-content: space-between; align-items: center; }
-.setting-key { font-size: 13px; color: var(--body); }
+.setting-row { display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3); }
+.setting-key { font-size: 13px; color: var(--ink); font-weight: 500; }
 
-.setting-hint { font-size: 11px; color: var(--muted-soft); margin-top: -4px; }
+.setting-hint { font-size: 11px; color: var(--muted); margin-top: -4px; line-height: 1.5; }
+.db-meta { font-size: 11px; color: var(--body); }
+.db-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; background: var(--canvas-soft); border: 1px solid var(--hairline-soft); border-radius: var(--r-xs); padding: 4px 8px; }
 .setting-divider { height: 1px; background: var(--hairline-soft); margin: var(--sp-1) 0; }
 
 .btn-group { display: flex; }

@@ -1,6 +1,6 @@
 [package]
 name = "k2-tool"
-version = "2.0.5"
+version = "2.1.0"
 description = "WITRN K2 USB Tester Tool"
 authors = ["you"]
 edition = "2021"
@@ -16,12 +16,30 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = ["devtools"] }
 tauri-plugin-fs = "2"
 tauri-plugin-dialog = "2"
-tauri-plugin-store = "2"
 tauri-plugin-window-state = "2"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
 byteorder = "1"
 hidapi = "2"
+rusqlite = { version = "0.32", features = ["bundled"] }
+chrono = { version = "0.4", features = ["serde"] }
+uuid = { version = "1", features = ["v4"] }
 
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+
+# 编译速度优化配置（兼容 stable）
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+debug = false
+opt-level = 0
+
+[profile.release]
+lto = "thin"
+codegen-units = 16
+strip = "symbols"

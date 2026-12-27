@@ -1,6 +1,6 @@
 {
   "productName": "WITRN K2 Tool",
-  "version": "2.0.5",
+  "version": "2.1.0",
   "identifier": "com.witurn.k2-tool",
 
   "build": {
@@ -25,7 +25,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost https://api.iconify.design https://api.unisvg.com https://api.simplesvg.com; font-src 'self' data:"
     }
   },
 

@@ -30,7 +30,8 @@ function getColor(variant?: string): string {
  *                 "Fixed 5V 3A"      → type="Fixed"     data="5V 3A" */
 const handshakeParts = computed(() => {
   if (props.variant !== 'handshake') return null
-  const str = String(props.value)
+  const str = String(props.value).trim()
+  if (!str || str === '--') return { type: '', data: '--', typeClass: '' }
   const parts = str.split(' ')
   // 找到电压部分（以 'V' 结尾或为 '--' 的 token）来分割类型和数据
   const voltIdx = parts.findIndex(p => p.endsWith('V') || p === '--')
@@ -57,15 +58,15 @@ function getTypeClass(type: string): string {
   return 'badge-other'
 }
 
-/** 每种 PDO 类型对应的文字颜色（与 PdoModal 档位标签颜色一致） */
+/** 每种 PDO 类型对应的文字颜色（引用统一主题变量） */
 function getTypeColor(typeClass: string): string {
   const map: Record<string, string> = {
-    'badge-fixed': '#2563eb',       // Fixed — 蓝
-    'badge-epr-fixed': '#b45309',   // EPR Fixed — 琥珀
-    'badge-pps': '#b45309',         // PPS — 橙
-    'badge-avs': '#7c3aed',         // AVS — 紫
-    'badge-batt': '#16a34a',        // Battery — 绿
-    'badge-var': '#db2777',         // Variable — 玫红
+    'badge-fixed': 'var(--pdo-fixed-fg)',
+    'badge-epr-fixed': 'var(--pdo-epr-fixed-fg)',
+    'badge-pps': 'var(--pdo-pps-fg)',
+    'badge-avs': 'var(--pdo-avs-fg)',
+    'badge-batt': 'var(--pdo-batt-fg)',
+    'badge-var': 'var(--pdo-var-fg)',
   }
   return map[typeClass] ?? 'var(--ink)'
 }
@@ -78,17 +79,20 @@ function onClick() {
 <template>
   <div
     class="mc"
-    :class="{
-      'mc--handshake': variant === 'handshake',
-      'mc--clickable': clickable,
-      'mc--inactive': clickable && !isActive,
-    }"
+    :class="[
+      variant ? 'mc--' + variant : '',
+      {
+        'mc--handshake': variant === 'handshake',
+        'mc--clickable': clickable,
+        'mc--inactive': clickable && !isActive,
+      },
+    ]"
     @click="onClick"
   >
     <template v-if="variant === 'handshake' && handshakeParts">
       <div class="mc-head">
         <div class="mc-label">{{ label }}</div>
-        <span class="mc-badge" :class="handshakeParts.typeClass">{{ handshakeParts.type }}</span>
+        <span v-if="handshakeParts.type" class="mc-badge" :class="handshakeParts.typeClass">{{ handshakeParts.type }}</span>
       </div>
       <div class="mc-data mono" :class="{ 'text-muted': handshakeParts.data === '--' }" :style="{ color: handshakeParts.data !== '--' ? getTypeColor(handshakeParts.typeClass) : undefined }">{{ handshakeParts.data }}</div>
     </template>
@@ -112,13 +116,14 @@ function onClick() {
   background: var(--surface-card);
   border: 1px solid var(--hairline);
   border-radius: var(--r-lg);
-  padding: var(--sp-3) var(--sp-4);
+  padding: 9px 11px;
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-height: 52px;
+  min-height: 54px;
   overflow: hidden;
   user-select: none;
+  box-shadow: var(--shadow-card);
 }
 
 /* 可点击卡片 */
@@ -140,16 +145,15 @@ function onClick() {
   border-style: dashed;
 }
 .mc--inactive:hover {
-  opacity: 0.75;
+  opacity: 0.8;
   border-style: solid;
 }
 
 .mc-label {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 600;
   color: var(--muted);
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
+  letter-spacing: 0.4px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -159,23 +163,22 @@ function onClick() {
 /* 可见性指示点 */
 .mc-eye {
   font-size: 8px;
-  color: var(--muted-soft);
   transition: color 0.15s;
   flex-shrink: 0;
   line-height: 1;
 }
+.mc--voltage .mc-eye { color: var(--color-voltage); }
+.mc--current .mc-eye { color: var(--color-current); }
+.mc--power .mc-eye   { color: var(--color-power); }
 .mc-eye--off {
-  color: var(--muted-soft);
-  opacity: 0.5;
-}
-.mc--clickable:hover .mc-eye {
-  color: var(--muted);
+  color: var(--muted-soft) !important;
+  opacity: 0.6;
 }
 
 .mc-value {
-  font-size: var(--text-2xl);
+  font-size: 20px;
   font-weight: 700;
-  line-height: 1.1;
+  line-height: 1.15;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -183,54 +186,44 @@ function onClick() {
 }
 
 .mc-unit {
-  font-size: var(--text-sm);
-  font-weight: 400;
+  font-size: 11px;
+  font-weight: 500;
   color: var(--muted);
   margin-left: 2px;
 }
 
 /* 协议卡片 */
-.mc--handshake { gap: 4px; }
+.mc--handshake { gap: 4px; justify-content: space-between; }
 .mc--handshake .mc-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-}
-.mc--handshake .mc-label {
-  /* keeps default style */
+  gap: 4px;
 }
 .mc--handshake .mc-data {
   font-size: 13px;
   font-weight: 700;
-  line-height: 1.2;
+  line-height: 1.25;
   color: var(--ink);
 }
 
-/* 类型徽标 */
+/* 类型徽标（统一使用 CSS 语义变量，亮暗双主题高对比） */
 .mc-badge {
   font-size: 9px;
   font-weight: 700;
   padding: 1px 5px;
   border-radius: var(--r-xs);
-  letter-spacing: 0.3px;
+  letter-spacing: 0.2px;
   line-height: 1.4;
   flex-shrink: 0;
 }
-.badge-fixed      { background: rgba(168,200,232,0.18); color: #2563eb; }
-.badge-epr-fixed  { background: rgba(251,191,36,0.16); color: #b45309; }
-.badge-pps        { background: rgba(244,197,168,0.18); color: #b45309; }
-.badge-avs        { background: rgba(200,184,224,0.18); color: #7c3aed; }
-.badge-batt       { background: rgba(167,229,211,0.18); color: #16a34a; }
-.badge-var        { background: rgba(232,184,196,0.18); color: #db2777; }
-.badge-other      { background: rgba(0,0,0,0.06); color: var(--muted); }
+.badge-fixed      { background: var(--pdo-fixed-bg); color: var(--pdo-fixed-fg); }
+.badge-epr-fixed  { background: var(--pdo-epr-fixed-bg); color: var(--pdo-epr-fixed-fg); }
+.badge-pps        { background: var(--pdo-pps-bg); color: var(--pdo-pps-fg); }
+.badge-avs        { background: var(--pdo-avs-bg); color: var(--pdo-avs-fg); }
+.badge-batt       { background: var(--pdo-batt-bg); color: var(--pdo-batt-fg); }
+.badge-var        { background: var(--pdo-var-bg); color: var(--pdo-var-fg); }
+.badge-other      { background: var(--surface-strong); color: var(--muted); }
 
 .text-muted { color: var(--muted-soft) !important; }
-
-[data-theme='dark'] .badge-fixed      { background: rgba(168,200,232,0.14); }
-[data-theme='dark'] .badge-epr-fixed  { background: rgba(251,191,36,0.12); }
-[data-theme='dark'] .badge-pps        { background: rgba(244,197,168,0.14); }
-[data-theme='dark'] .badge-avs        { background: rgba(200,184,224,0.14); }
-[data-theme='dark'] .badge-batt       { background: rgba(167,229,211,0.14); }
-[data-theme='dark'] .badge-var        { background: rgba(232,184,196,0.14); }
-[data-theme='dark'] .badge-other      { background: rgba(255,255,255,0.08); }
 </style>

@@ -71,6 +71,24 @@ pub struct ElectricalData {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RdoDetail {
+    pub obj_pos: u8,
+    pub rdo_type: String,
+    pub op_current: Option<f32>,
+    pub max_current: Option<f32>,
+    pub op_power: Option<f32>,
+    pub max_power: Option<f32>,
+    pub output_voltage: Option<f32>,
+    pub give_back: bool,
+    pub cap_mismatch: bool,
+    pub usb_comm: bool,
+    pub no_suspend: bool,
+    pub unchunked: bool,
+    pub epr_capable: bool,
+    pub raw: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedPdo {
     pub index: u8,
     pub pdo_type: String,
@@ -78,6 +96,16 @@ pub struct ParsedPdo {
     pub current: String,
     pub raw: String,
     pub flags: Vec<String>,
+    pub role: String,
+    pub min_voltage: Option<f32>,
+    pub max_voltage: Option<f32>,
+    pub max_current: Option<f32>,
+    pub max_power: Option<f32>,
+    pub peak_current: Option<String>,
+    pub pdp: Option<u32>,
+    pub is_epr: bool,
+    pub description: String,
+    pub rdo_detail: Option<RdoDetail>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,7 +246,7 @@ fn try_reassemble_chunks(
     buffers.retain(|_, entry| entry.last_update.elapsed().as_secs() < CHUNK_TIMEOUT_SECS);
 
     let key = message_type;
-    let total_chunks = ((data_size as usize + MAX_CHUNK_PAYLOAD - 1) / MAX_CHUNK_PAYLOAD) as u8;
+    let total_chunks = (data_size as usize).div_ceil(MAX_CHUNK_PAYLOAD) as u8;
 
     if chunk_number == 0 {
         buffers.insert(
@@ -232,22 +260,24 @@ fn try_reassemble_chunks(
         );
     }
 
-    let entry = match buffers.get_mut(&key) {
-        Some(e) => e,
-        None => return None, // 非首 chunk 但没有对应条目（可能已被清理）
-    };
+    let entry = buffers.get_mut(&key)?;
 
     entry.chunks.insert(chunk_number, chunk_payload.to_vec());
     entry.last_update = Instant::now();
 
     // 检查是否收集完毕（所有 chunk 都必须存在，缺片 ⇒ 失败）
     if entry.chunks.len() as u8 >= entry.total_chunks {
-        let mut result = vec![0u8; entry.data_size as usize];
+        let target_size = entry.data_size as usize;
+        let mut result = vec![0u8; target_size];
         let mut offset: usize = 0;
         for i in 0..entry.total_chunks {
             match entry.chunks.get(&i) {
                 Some(chunk) => {
-                    let copy_len = std::cmp::min(chunk.len(), data_size as usize - offset);
+                    let remaining = target_size.saturating_sub(offset);
+                    if remaining == 0 {
+                        break;
+                    }
+                    let copy_len = std::cmp::min(chunk.len(), remaining);
                     result[offset..offset + copy_len].copy_from_slice(&chunk[..copy_len]);
                     offset += copy_len;
                 }
@@ -356,7 +386,7 @@ fn get_message_type_name(msg_type: u8, num_obj: u8, extended: bool) -> String {
             18 => "EPR_Sink_Capabilities",
             30 => "Vendor_Defined_Extended",
             _ => "Unknown_Extended",
-        }.into()
+        }
     } else if num_obj == 0 {
         match msg_type {
             1 => "GoodCRC", 2 => "GotoMin", 3 => "Accept", 4 => "Reject",
@@ -376,126 +406,321 @@ fn get_message_type_name(msg_type: u8, num_obj: u8, extended: bool) -> String {
     }.into()
 }
 
-// === PDO 解析 (PD 3.2) ===
-fn parse_fixed_pdo(dword: u32, is_epr: bool) -> ParsedPdo {
+// === PDO 解析 (USB PD 3.2) ===
+fn peak_current_desc(peak: u32) -> Option<String> {
+    match peak {
+        1 => Some("150%/1ms, 125%/2ms, 110%/10ms".into()),
+        2 => Some("200%/1ms, 150%/2ms, 125%/10ms".into()),
+        3 => Some("200%/1ms, 175%/2ms, 150%/10ms".into()),
+        _ => None,
+    }
+}
+
+fn empty_pdo(index: u8, pdo_type: &str, dword: u32, role: &str) -> ParsedPdo {
+    ParsedPdo {
+        index,
+        pdo_type: pdo_type.into(),
+        voltage: "-".into(),
+        current: "-".into(),
+        raw: format!("0x{:08X}", dword),
+        flags: vec![],
+        role: role.into(),
+        min_voltage: None,
+        max_voltage: None,
+        max_current: None,
+        max_power: None,
+        peak_current: None,
+        pdp: None,
+        is_epr: false,
+        description: String::new(),
+        rdo_detail: None,
+    }
+}
+
+fn parse_fixed_pdo(dword: u32, is_epr: bool, is_sink: bool) -> ParsedPdo {
     let voltage = ((dword >> 10) & 0x3FF) as f32 * 0.05;
     let current = (dword & 0x3FF) as f32 * 0.01;
     let mut flags = vec![];
-    if (dword >> 29) & 1 != 0 { flags.push("DRP".into()); }
-    if (dword >> 28) & 1 != 0 { flags.push("USBSusp".into()); }
-    if (dword >> 27) & 1 != 0 { flags.push("ExtPwr".into()); }
-    if (dword >> 26) & 1 != 0 { flags.push("USBComm".into()); }
-    if (dword >> 25) & 1 != 0 { flags.push("DRD".into()); }
-    if (dword >> 24) & 1 != 0 { flags.push("Unchunked".into()); }
-    let epr_capable = (dword >> 23) & 1 != 0;
-    if epr_capable { flags.push("EPR".into()); }
-    // Peak Current (bits 21:20): overload capability
-    let peak = (dword >> 20) & 0x3;
-    if peak > 0 { flags.push(format!("Peak:{}", peak)); }
+    let mut desc_parts = vec![];
+    let mut peak_desc = None;
 
-    // "EPR Fixed" 仅在 EPR_Source_Capabilities 消息中标注
-    // SPR Source_Capabilities 中的 epr_capable 位只表示"支持 EPR"，不是 PDO 类型
-    let pdo_type = if is_epr {
-        "EPR Fixed".into()
+    if (dword >> 29) & 1 != 0 {
+        flags.push("DRP".into());
+        desc_parts.push("Dual-Role Power".into());
+    }
+    if is_sink {
+        // Sink Fixed PDO (PD 3.2 Table 6-14)
+        if (dword >> 28) & 1 != 0 {
+            flags.push("HigherCap".into());
+            desc_parts.push("Requires >5V for full power".into());
+        }
+        if (dword >> 27) & 1 != 0 {
+            flags.push("ExtPwr".into());
+            desc_parts.push("Unconstrained Power".into());
+        }
+        if (dword >> 26) & 1 != 0 {
+            flags.push("USBComm".into());
+            desc_parts.push("USB Comms Capable".into());
+        }
+        if (dword >> 25) & 1 != 0 {
+            flags.push("DRD".into());
+            desc_parts.push("Dual-Role Data".into());
+        }
+        let frs = (dword >> 23) & 0x3;
+        match frs {
+            1 => {
+                flags.push("FRS:Default".into());
+                desc_parts.push("Fast Role Swap: Default USB".into());
+            }
+            2 => {
+                flags.push("FRS:1.5A".into());
+                desc_parts.push("Fast Role Swap: 1.5A@5V".into());
+            }
+            3 => {
+                flags.push("FRS:3.0A".into());
+                desc_parts.push("Fast Role Swap: 3.0A@5V".into());
+            }
+            _ => {}
+        }
     } else {
-        "Fixed".into()
-    };
+        // Source Fixed PDO (PD 3.2 Table 6-9)
+        if (dword >> 28) & 1 != 0 {
+            flags.push("USBSusp".into());
+            desc_parts.push("USB Suspend Supported".into());
+        }
+        if (dword >> 27) & 1 != 0 {
+            flags.push("ExtPwr".into());
+            desc_parts.push("Unconstrained Power".into());
+        }
+        if (dword >> 26) & 1 != 0 {
+            flags.push("USBComm".into());
+            desc_parts.push("USB Comms Capable".into());
+        }
+        if (dword >> 25) & 1 != 0 {
+            flags.push("DRD".into());
+            desc_parts.push("Dual-Role Data".into());
+        }
+        if (dword >> 24) & 1 != 0 {
+            flags.push("Unchunked".into());
+            desc_parts.push("Unchunked Ext Msg".into());
+        }
+        if (dword >> 23) & 1 != 0 {
+            flags.push("EPR".into());
+            desc_parts.push("EPR Mode Capable".into());
+        }
+        let peak = (dword >> 20) & 0x3;
+        if peak > 0 {
+            flags.push(format!("Peak:{}", peak));
+            peak_desc = peak_current_desc(peak);
+            if let Some(ref pd) = peak_desc {
+                desc_parts.push(format!("Peak: {}", pd));
+            }
+        }
+    }
+
+    let pdo_type = if is_epr { "EPR Fixed" } else { "Fixed" };
+    let power = voltage * current;
 
     ParsedPdo {
         index: 0,
-        pdo_type,
+        pdo_type: pdo_type.into(),
         voltage: format!("{:.2}", voltage),
         current: format!("{:.2}", current),
         raw: format!("0x{:08X}", dword),
         flags,
+        role: if is_sink { "Sink" } else { "Source" }.into(),
+        min_voltage: Some(voltage),
+        max_voltage: Some(voltage),
+        max_current: Some(current),
+        max_power: Some(power),
+        peak_current: peak_desc,
+        pdp: None,
+        is_epr,
+        description: desc_parts.join(" · "),
+        rdo_detail: None,
     }
 }
 
-fn parse_apdo(dword: u32) -> ParsedPdo {
+fn parse_apdo(dword: u32, is_sink: bool) -> ParsedPdo {
     let apdo_type = (dword >> 28) & 0x3;
+    let role = if is_sink { "Sink" } else { "Source" };
     match apdo_type {
         0 => {
-            // SPR PPS (PD 3.2 Table 10-4)
+            // SPR PPS (PD 3.2 Table 6-11 / 6-17)
             // [27]=PwrLimited [24:17]=MaxV(8-bit,100mV) [15:8]=MinV(8-bit,100mV) [6:0]=MaxC(7-bit,50mA)
-            // Bit16 and Bit7 are Reserved
             let max_v = ((dword >> 17) & 0xFF) as f32 * 0.1;
             let min_v = ((dword >> 8) & 0xFF) as f32 * 0.1;
             let max_c = (dword & 0x7F) as f32 * 0.05;
             let mut flags = vec!["PPS".into()];
-            if (dword >> 27) & 1 != 0 { flags.push("PwrLimited".into()); }
+            let mut desc = "Programmable Power Supply".to_string();
+            if !is_sink && (dword >> 27) & 1 != 0 {
+                flags.push("PwrLimited".into());
+                desc.push_str(" · Power Limited");
+            }
             ParsedPdo {
-                index: 0, pdo_type: "SPR PPS".into(),
+                index: 0,
+                pdo_type: "SPR PPS".into(),
                 voltage: format!("{:.1}-{:.1}", min_v, max_v),
                 current: format!("{:.2}", max_c),
-                raw: format!("0x{:08X}", dword), flags,
+                raw: format!("0x{:08X}", dword),
+                flags,
+                role: role.into(),
+                min_voltage: Some(min_v),
+                max_voltage: Some(max_v),
+                max_current: Some(max_c),
+                max_power: Some(max_v * max_c),
+                peak_current: None,
+                pdp: None,
+                is_epr: false,
+                description: desc,
+                rdo_detail: None,
             }
         }
         1 => {
-            // EPR AVS (PD 3.2 Table 10-6)
+            // EPR AVS (PD 3.2 Table 6-13 / 6-19)
             // [27:26]=PeakCurrent [25:17]=MaxV(9-bit,100mV) [15:8]=MinV(8-bit,100mV) [7:0]=PDP(8-bit,1W)
-            // Bit16 is Reserved
             let max_v = ((dword >> 17) & 0x1FF) as f32 * 0.1;
             let min_v = ((dword >> 8) & 0xFF) as f32 * 0.1;
-            let pdp = (dword & 0xFF) as u32;
-            let mut flags = vec!["EPR".into()];
+            let pdp = dword & 0xFF;
+            let mut flags = vec!["EPR".into(), "AVS".into()];
+            let mut desc_parts = vec!["Adjustable Voltage Supply (100mV)".to_string()];
             let peak = (dword >> 26) & 0x3;
-            if peak > 0 { flags.push(format!("Peak:{}", peak)); }
+            let peak_desc = if !is_sink && peak > 0 {
+                flags.push(format!("Peak:{}", peak));
+                let pd = peak_current_desc(peak);
+                if let Some(ref d) = pd {
+                    desc_parts.push(format!("Peak: {}", d));
+                }
+                pd
+            } else {
+                None
+            };
             ParsedPdo {
-                index: 0, pdo_type: "EPR AVS".into(),
+                index: 0,
+                pdo_type: "EPR AVS".into(),
                 voltage: format!("{:.1}-{:.1}", min_v, max_v),
                 current: format!("{}W", pdp),
-                raw: format!("0x{:08X}", dword), flags,
+                raw: format!("0x{:08X}", dword),
+                flags,
+                role: role.into(),
+                min_voltage: Some(min_v),
+                max_voltage: Some(max_v),
+                max_current: if max_v > 0.0 {
+                    Some(pdp as f32 / max_v)
+                } else {
+                    None
+                },
+                max_power: Some(pdp as f32),
+                peak_current: peak_desc,
+                pdp: Some(pdp),
+                is_epr: true,
+                description: desc_parts.join(" · "),
+                rdo_detail: None,
             }
         }
         2 => {
-            // SPR AVS (PD 3.2 Table 10-5)
-            // [27:26]=PeakCurrent [23:20]=PDP(4-bit,1W) [19:10]=MaxC@20V(10-bit,10mA) [9:0]=MaxC@15V(10-bit,10mA)
-            let current1 = ((dword >> 10) & 0x3FF) as f32 * 0.01;
-            let current2 = (dword & 0x3FF) as f32 * 0.01;
-            let _pdp = ((dword >> 20) & 0xF) as u32; // PDP (max power), available if needed
-            let peak = (dword >> 26) & 0x3;
+            // SPR AVS (PD 3.2 Table 6-12 / 6-18)
+            // [27:26]=PeakCurrent [19:10]=MaxC@9V-15V(10-bit,10mA) [9:0]=MaxC@15V-20V(10-bit,10mA)
+            let max_c_15 = ((dword >> 10) & 0x3FF) as f32 * 0.01;
+            let max_c_20 = (dword & 0x3FF) as f32 * 0.01;
+            let max_p = (15.0 * max_c_15).max(20.0 * max_c_20);
             let mut flags = vec!["AVS".into()];
-            if peak > 0 { flags.push(format!("Peak:{}", peak)); }
+            let mut desc_parts = vec![format!(
+                "9-15V {:.2}A / 15-20V {:.2}A",
+                max_c_15, max_c_20
+            )];
+            let peak = (dword >> 26) & 0x3;
+            let peak_desc = if !is_sink && peak > 0 {
+                flags.push(format!("Peak:{}", peak));
+                let pd = peak_current_desc(peak);
+                if let Some(ref d) = pd {
+                    desc_parts.push(format!("Peak: {}", d));
+                }
+                pd
+            } else {
+                None
+            };
             ParsedPdo {
-                index: 0, pdo_type: "SPR AVS".into(),
-                voltage: "9-20V".into(),
-                current: format!("{:.2}/{:.2}", current1, current2),
-                raw: format!("0x{:08X}", dword), flags,
+                index: 0,
+                pdo_type: "SPR AVS".into(),
+                voltage: "9-20".into(),
+                current: format!("{:.2}/{:.2}", max_c_15, max_c_20),
+                raw: format!("0x{:08X}", dword),
+                flags,
+                role: role.into(),
+                min_voltage: Some(9.0),
+                max_voltage: Some(20.0),
+                max_current: Some(max_c_15.max(max_c_20)),
+                max_power: Some(max_p),
+                peak_current: peak_desc,
+                pdp: None,
+                is_epr: false,
+                description: desc_parts.join(" · "),
+                rdo_detail: None,
             }
         }
-        _ => ParsedPdo {
-            index: 0, pdo_type: "Reserved".into(),
-            voltage: "-".into(), current: "-".into(),
-            raw: format!("0x{:08X}", dword), flags: vec![],
-        },
+        _ => empty_pdo(0, "Reserved", dword, role),
+    }
+}
+
+pub fn is_pdo_message(extended: bool, message_type: u8) -> bool {
+    if extended {
+        // Extended: 17=EPR_Source_Capabilities, 18=EPR_Sink_Capabilities
+        // 注意: 1=Source_Capabilities_Extended (SCEDB), 4=Get_Battery_Status 不是 PDO!
+        message_type == 17 || message_type == 18
+    } else {
+        // Non-extended: 1=Source_Capabilities, 4=Sink_Capabilities, 16/17=K2 EPR compat
+        matches!(message_type, 1 | 4 | 16 | 17)
+    }
+}
+
+pub fn is_sink_pdo_message(extended: bool, message_type: u8) -> bool {
+    if extended {
+        message_type == 18
+    } else {
+        message_type == 4 || message_type == 17
+    }
+}
+
+pub fn is_epr_pdo_message(extended: bool, message_type: u8) -> bool {
+    if extended {
+        message_type == 17 || message_type == 18
+    } else {
+        message_type == 16 || message_type == 17
     }
 }
 
 pub fn parse_pdos_from_data(data: &[u8]) -> Vec<ParsedPdo> {
     let (pd, sop) = strip_k2_frame(data);
-    if pd.len() < 4 { return vec![]; }
+    if pd.len() < 4 {
+        return vec![];
+    }
 
     let header = match parse_header(&pd, &sop) {
         Some(h) => h,
         None => return vec![],
     };
 
-    // 控制消息（非扩展且无数据对象）→ 无 PDO
-    if !header.extended && header.num_objects == 0 { return vec![]; }
+    if !is_pdo_message(header.extended, header.message_type) {
+        return vec![];
+    }
+    if !header.extended && header.num_objects == 0 {
+        return vec![];
+    }
 
-    // Extended 消息: 数据对象在 Extended Header 之后 (偏移4)
-    // 非 Extended 消息: 数据对象紧接 PD Header 之后 (偏移2)
     let data_offset = if header.extended { 4 } else { 2 };
-    if data_offset > pd.len() { return vec![]; }
+    if data_offset > pd.len() {
+        return vec![];
+    }
 
-    // Chunked 消息 → 尝试重组
+    let is_epr = is_epr_pdo_message(header.extended, header.message_type);
+    let is_sink = is_sink_pdo_message(header.extended, header.message_type);
+
     if let Some(ref ext) = header.ext_header {
         if ext.chunked {
-            // 参考项目: lt = numObjects * 4 - 2 (K2 帧尾部有 padding，需截断)
             let chunk_len = (header.num_objects as usize * 4).saturating_sub(2);
             let chunk_end = std::cmp::min(data_offset + chunk_len, pd.len());
             let chunk_payload = &pd[data_offset..chunk_end];
-            // Request Chunk (ReqChunk=True) → 接收方请求发送方重传，不含数据
             if ext.request_chunk {
                 return vec![];
             }
@@ -505,32 +730,29 @@ pub fn parse_pdos_from_data(data: &[u8]) -> Vec<ParsedPdo> {
                 ext.chunk_number,
                 chunk_payload,
             ) {
-                // 重组完成：用完整数据解析 PDO
-                return parse_pdo_list(&complete_data, header.message_type, ext.data_size, 0);
+                return parse_pdo_list(&complete_data, is_epr, is_sink, ext.data_size, 0);
             }
-            // 重组未完成：仅 chunk 0 有完整 PDO 可解析（其他 chunk 从 PDO 中间开始）
             if ext.chunk_number == 0 {
-                return parse_pdo_list(chunk_payload, header.message_type, 0, 0);
+                return parse_pdo_list(chunk_payload, is_epr, is_sink, 0, 0);
             }
             return vec![];
         }
     }
 
     let payload = &pd[data_offset..];
-    parse_pdo_list(payload, header.message_type, 0, header.num_objects)
+    parse_pdo_list(payload, is_epr, is_sink, 0, header.num_objects)
 }
 
-/// 解析 PDO 列表（同时用于普通消息和 chunk 重组后的消息）
-///
-/// `data_size`: 扩展消息的总数据大小（用于 chunk 重组后计算 PDO 数），普通消息传 0
-/// `num_objects`: PD header 中的对象数（普通消息用），扩展/chunk 消息可能为 0
-fn parse_pdo_list(payload: &[u8], message_type: u8, data_size: u16, num_objects: u8) -> Vec<ParsedPdo> {
-    let is_epr = message_type == 16 || message_type == 17;
+/// 解析 PDO 列表（支持 Source/Sink、SPR/EPR、普通/chunked 重组）
+fn parse_pdo_list(
+    payload: &[u8],
+    is_epr: bool,
+    is_sink: bool,
+    data_size: u16,
+    num_objects: u8,
+) -> Vec<ParsedPdo> {
+    let role = if is_sink { "Sink" } else { "Source" };
 
-    // PDO 数量：
-    // - EPR 消息（16/17）：K2 硬件可能将 num_objects 设错，以 payload 实际长度为准
-    // - chunk 重组后的 data_size 优先
-    // - 普通消息优先用 header 的 num_objects
     let count = if data_size > 0 {
         (data_size as usize) / 4
     } else if is_epr {
@@ -544,55 +766,70 @@ fn parse_pdo_list(payload: &[u8], message_type: u8, data_size: u16, num_objects:
     let mut pdos = Vec::new();
     for i in 0..count {
         let off = i * 4;
-        if off + 4 > payload.len() { break; }
+        if off + 4 > payload.len() {
+            break;
+        }
         let dword = LittleEndian::read_u32(&payload[off..off + 4]);
 
-        // 检测无效填充数据（设备重传时用 0xFF 或 0x00 填充未使用的 PDO 槽位）
-        // 模式: 全 0xFF、高 3 字节全 0xFF（如 [3F,FF,FF,FF]）、全零
         if dword == 0xFFFFFFFF || dword == 0x00000000 || (dword & 0xFFFFFF00) == 0xFFFFFF00 {
-            pdos.push(ParsedPdo {
-                index: (i + 1) as u8,
-                pdo_type: "Invalid".into(),
-                voltage: "-".into(),
-                current: "-".into(),
-                raw: format!("0x{:08X}", dword),
-                flags: vec![],
-            });
+            pdos.push(empty_pdo((i + 1) as u8, "Invalid", dword, role));
             continue;
         }
 
         let supply_type = (dword >> 30) & 0x3;
 
         let mut pdo = match supply_type {
-            0 => parse_fixed_pdo(dword, is_epr),
+            0 => parse_fixed_pdo(dword, is_epr, is_sink),
             1 => {
+                // Battery Supply PDO (PD 3.2 Table 6-10 / 6-16)
                 let vmax = ((dword >> 20) & 0x3FF) as f32 * 0.05;
                 let vmin = ((dword >> 10) & 0x3FF) as f32 * 0.05;
                 let p = (dword & 0x3FF) as f32 * 0.25;
                 ParsedPdo {
-                    index: 0, pdo_type: "Battery".into(),
+                    index: 0,
+                    pdo_type: "Battery".into(),
                     voltage: format!("{:.1}-{:.1}", vmin, vmax),
                     current: format!("{:.2}W", p),
-                    raw: format!("0x{:08X}", dword), flags: vec![],
+                    raw: format!("0x{:08X}", dword),
+                    flags: vec!["Battery".into()],
+                    role: role.into(),
+                    min_voltage: Some(vmin),
+                    max_voltage: Some(vmax),
+                    max_current: if vmax > 0.0 { Some(p / vmax) } else { None },
+                    max_power: Some(p),
+                    peak_current: None,
+                    pdp: None,
+                    is_epr: false,
+                    description: "Battery Supply (250mW step)".into(),
+                    rdo_detail: None,
                 }
             }
             2 => {
+                // Variable Supply PDO (PD 3.2 Table 6-9b / 6-15)
                 let vmax = ((dword >> 20) & 0x3FF) as f32 * 0.05;
                 let vmin = ((dword >> 10) & 0x3FF) as f32 * 0.05;
                 let c = (dword & 0x3FF) as f32 * 0.01;
                 ParsedPdo {
-                    index: 0, pdo_type: "Variable".into(),
+                    index: 0,
+                    pdo_type: "Variable".into(),
                     voltage: format!("{:.1}-{:.1}", vmin, vmax),
                     current: format!("{:.2}", c),
-                    raw: format!("0x{:08X}", dword), flags: vec![],
+                    raw: format!("0x{:08X}", dword),
+                    flags: vec!["Variable".into()],
+                    role: role.into(),
+                    min_voltage: Some(vmin),
+                    max_voltage: Some(vmax),
+                    max_current: Some(c),
+                    max_power: Some(vmax * c),
+                    peak_current: None,
+                    pdp: None,
+                    is_epr: false,
+                    description: "Variable Supply (non-Battery)".into(),
+                    rdo_detail: None,
                 }
             }
-            3 => parse_apdo(dword),
-            _ => ParsedPdo {
-                index: 0, pdo_type: "Unknown".into(),
-                voltage: "-".into(), current: "-".into(),
-                raw: format!("0x{:08X}", dword), flags: vec![],
-            },
+            3 => parse_apdo(dword, is_sink),
+            _ => empty_pdo(0, "Unknown", dword, role),
         };
         pdo.index = (i + 1) as u8;
         pdos.push(pdo);
@@ -601,30 +838,311 @@ fn parse_pdo_list(payload: &[u8], message_type: u8, data_size: u16, num_objects:
     pdos
 }
 
-// === RDO 解析 ===
-fn parse_rdo(dword: u32) -> String {
-    let obj_pos = (dword >> 28) & 0xF;
+// === RDO 公共位域 ===
+fn rdo_common_flags(dword: u32) -> (bool, bool, bool, bool, bool, bool) {
     let give_back = (dword >> 27) & 1 != 0;
     let cap_mismatch = (dword >> 26) & 1 != 0;
     let usb_comm = (dword >> 25) & 1 != 0;
     let no_suspend = (dword >> 24) & 1 != 0;
     let unchunked = (dword >> 23) & 1 != 0;
     let epr_capable = (dword >> 22) & 1 != 0;
+    (
+        give_back,
+        cap_mismatch,
+        usb_comm,
+        no_suspend,
+        unchunked,
+        epr_capable,
+    )
+}
 
+fn push_rdo_flag_names(
+    flags: &mut Vec<String>,
+    give_back: bool,
+    cap_mismatch: bool,
+    usb_comm: bool,
+    no_suspend: bool,
+    unchunked: bool,
+    epr_capable: bool,
+) {
+    if epr_capable { flags.push("EPR".into()); }
+    if cap_mismatch { flags.push("CapMismatch".into()); }
+    if give_back { flags.push("GiveBack".into()); }
+    if usb_comm { flags.push("USBComm".into()); }
+    if no_suspend { flags.push("NoSuspend".into()); }
+    if unchunked { flags.push("Unchunked".into()); }
+}
+
+fn format_rdo_flags_lines(lines: &mut Vec<String>, detail: &RdoDetail) {
+    lines.push(format!(
+        "  Capability Mismatch: {}",
+        if detail.cap_mismatch { "Yes" } else { "No" }
+    ));
+    lines.push(format!(
+        "  USB Comms Capable: {}",
+        if detail.usb_comm { "Yes" } else { "No" }
+    ));
+    lines.push(format!(
+        "  No USB Suspend: {}",
+        if detail.no_suspend { "Yes" } else { "No" }
+    ));
+    lines.push(format!(
+        "  Unchunked Ext Msg: {}",
+        if detail.unchunked { "Yes" } else { "No" }
+    ));
+    lines.push(format!(
+        "  EPR Mode Capable: {}",
+        if detail.epr_capable { "Yes" } else { "No" }
+    ));
+    if detail.give_back {
+        lines.push("  Give Back: Yes".into());
+    }
+}
+
+fn parse_fixed_rdo_detail(dword: u32, is_epr: bool, matched_pdo: Option<&ParsedPdo>) -> (String, Vec<ParsedPdo>) {
+    let obj_pos = ((dword >> 28) & 0xF) as u8;
+    let (give_back, cap_mismatch, usb_comm, no_suspend, unchunked, epr_capable) =
+        rdo_common_flags(dword);
     let op_current = ((dword >> 10) & 0x3FF) as f32 * 0.01;
     let max_current = (dword & 0x3FF) as f32 * 0.01;
+    let voltage_str = matched_pdo.map(|p| p.voltage.clone()).unwrap_or_default();
+    let volt_val = matched_pdo.and_then(|p| p.max_voltage);
+    let pdo_type = if is_epr { "EPR Fixed" } else { "Fixed" };
 
-    let mut lines = vec![format!("RDO [ObjPos:{}]", obj_pos)];
-    lines.push(format!("  Capability Mismatch: {}", if cap_mismatch { "Yes" } else { "No" }));
-    lines.push(format!("  USB Comms Capable: {}", if usb_comm { "Yes" } else { "No" }));
-    lines.push(format!("  No USB Suspend: {}", if no_suspend { "Yes" } else { "No" }));
-    lines.push(format!("  Unchunked Ext Msg: {}", if unchunked { "Yes" } else { "No" }));
-    lines.push(format!("  EPR Mode Capable: {}", if epr_capable { "Yes" } else { "No" }));
-    lines.push(format!("  Give Back: {}", if give_back { "Yes" } else { "No" }));
+    let detail = RdoDetail {
+        obj_pos,
+        rdo_type: format!("{} RDO", pdo_type),
+        op_current: Some(op_current),
+        max_current: Some(max_current),
+        op_power: volt_val.map(|v| v * op_current),
+        max_power: volt_val.map(|v| v * max_current),
+        output_voltage: volt_val,
+        give_back,
+        cap_mismatch,
+        usb_comm,
+        no_suspend,
+        unchunked,
+        epr_capable,
+        raw: format!("0x{:08X}", dword),
+    };
+
+    let mut flags = vec!["Requested".into()];
+    push_rdo_flag_names(
+        &mut flags,
+        give_back,
+        cap_mismatch,
+        usb_comm,
+        no_suspend,
+        unchunked,
+        epr_capable,
+    );
+
+    let mut lines = vec![format!("{} RDO [ObjPos:{}]", pdo_type, obj_pos)];
     lines.push(format!("  Operating Current: {:.2}A", op_current));
     lines.push(format!("  Max Operating Current: {:.2}A", max_current));
+    format_rdo_flags_lines(&mut lines, &detail);
 
-    lines.join("\n")
+    let pdo = ParsedPdo {
+        index: obj_pos,
+        pdo_type: pdo_type.into(),
+        voltage: voltage_str,
+        current: format!("{:.2}", op_current),
+        raw: format!("0x{:08X}", dword),
+        flags,
+        role: "Request".into(),
+        min_voltage: volt_val,
+        max_voltage: volt_val,
+        max_current: Some(max_current),
+        max_power: detail.op_power,
+        peak_current: None,
+        pdp: None,
+        is_epr,
+        description: format!("Op {:.2}A / Max {:.2}A", op_current, max_current),
+        rdo_detail: Some(detail),
+    };
+
+    (lines.join("\n"), vec![pdo])
+}
+
+fn parse_battery_rdo_detail(dword: u32, matched_pdo: Option<&ParsedPdo>) -> (String, Vec<ParsedPdo>) {
+    let obj_pos = ((dword >> 28) & 0xF) as u8;
+    let (give_back, cap_mismatch, usb_comm, no_suspend, unchunked, epr_capable) =
+        rdo_common_flags(dword);
+    let op_power = ((dword >> 10) & 0x3FF) as f32 * 0.25;
+    let max_power = (dword & 0x3FF) as f32 * 0.25;
+    let voltage_str = matched_pdo.map(|p| p.voltage.clone()).unwrap_or_default();
+
+    let detail = RdoDetail {
+        obj_pos,
+        rdo_type: "Battery RDO".into(),
+        op_current: None,
+        max_current: None,
+        op_power: Some(op_power),
+        max_power: Some(max_power),
+        output_voltage: None,
+        give_back,
+        cap_mismatch,
+        usb_comm,
+        no_suspend,
+        unchunked,
+        epr_capable,
+        raw: format!("0x{:08X}", dword),
+    };
+
+    let mut flags = vec!["Requested".into(), "Battery".into()];
+    push_rdo_flag_names(
+        &mut flags,
+        give_back,
+        cap_mismatch,
+        usb_comm,
+        no_suspend,
+        unchunked,
+        epr_capable,
+    );
+
+    let mut lines = vec![format!("Battery RDO [ObjPos:{}]", obj_pos)];
+    lines.push(format!("  Operating Power: {:.2}W", op_power));
+    lines.push(format!("  Max Operating Power: {:.2}W", max_power));
+    format_rdo_flags_lines(&mut lines, &detail);
+
+    let pdo = ParsedPdo {
+        index: obj_pos,
+        pdo_type: "Battery".into(),
+        voltage: voltage_str,
+        current: format!("{:.2}W", op_power),
+        raw: format!("0x{:08X}", dword),
+        flags,
+        role: "Request".into(),
+        min_voltage: matched_pdo.and_then(|p| p.min_voltage),
+        max_voltage: matched_pdo.and_then(|p| p.max_voltage),
+        max_current: None,
+        max_power: Some(op_power),
+        peak_current: None,
+        pdp: None,
+        is_epr: false,
+        description: format!("Op {:.2}W / Max {:.2}W", op_power, max_power),
+        rdo_detail: Some(detail),
+    };
+
+    (lines.join("\n"), vec![pdo])
+}
+
+fn parse_pps_or_spr_avs_rdo_detail(dword: u32, is_avs: bool) -> (String, Vec<ParsedPdo>) {
+    let obj_pos = ((dword >> 28) & 0xF) as u8;
+    let (give_back, cap_mismatch, usb_comm, no_suspend, unchunked, epr_capable) =
+        rdo_common_flags(dword);
+    // PD 3.2 Table 6-22 (PPS) & Table 6-23 (SPR AVS):
+    // Output Voltage = bits[20:9] (12-bit, 20mV units), Operating Current = bits[6:0] (7-bit, 50mA units)
+    let out_voltage = ((dword >> 9) & 0xFFF) as f32 * 0.02;
+    let op_current = (dword & 0x7F) as f32 * 0.05;
+    let pdo_type = if is_avs { "SPR AVS" } else { "SPR PPS" };
+    let rdo_label = if is_avs { "SPR AVS RDO" } else { "PPS RDO" };
+
+    let detail = RdoDetail {
+        obj_pos,
+        rdo_type: rdo_label.into(),
+        op_current: Some(op_current),
+        max_current: Some(op_current),
+        op_power: Some(out_voltage * op_current),
+        max_power: Some(out_voltage * op_current),
+        output_voltage: Some(out_voltage),
+        give_back,
+        cap_mismatch,
+        usb_comm,
+        no_suspend,
+        unchunked,
+        epr_capable,
+        raw: format!("0x{:08X}", dword),
+    };
+
+    let mut flags = vec!["Requested".into(), if is_avs { "AVS".into() } else { "PPS".into() }];
+    push_rdo_flag_names(
+        &mut flags,
+        give_back,
+        cap_mismatch,
+        usb_comm,
+        no_suspend,
+        unchunked,
+        epr_capable,
+    );
+
+    let mut lines = vec![format!("{} [ObjPos:{}]", rdo_label, obj_pos)];
+    lines.push(format!("  Output Voltage: {:.2}V", out_voltage));
+    lines.push(format!("  Operating Current: {:.2}A", op_current));
+    format_rdo_flags_lines(&mut lines, &detail);
+
+    let pdo = ParsedPdo {
+        index: obj_pos,
+        pdo_type: pdo_type.into(),
+        voltage: format!("{:.2}", out_voltage),
+        current: format!("{:.2}", op_current),
+        raw: format!("0x{:08X}", dword),
+        flags,
+        role: "Request".into(),
+        min_voltage: Some(out_voltage),
+        max_voltage: Some(out_voltage),
+        max_current: Some(op_current),
+        max_power: Some(out_voltage * op_current),
+        peak_current: None,
+        pdp: None,
+        is_epr: false,
+        description: format!("{:.2}V @ {:.2}A", out_voltage, op_current),
+        rdo_detail: Some(detail),
+    };
+
+    (lines.join("\n"), vec![pdo])
+}
+
+fn parse_epr_mode_summary(pd: &[u8], extended: bool) -> String {
+    let off = if extended { 4 } else { 2 };
+    if pd.len() < off + 4 {
+        return "EPR_Mode".into();
+    }
+    let epr_mdo = LittleEndian::read_u32(&pd[off..off + 4]);
+    let action = (epr_mdo >> 24) & 0xFF;
+    let data = (epr_mdo >> 16) & 0xFF;
+    let action_name = match action {
+        1 => "Enter",
+        2 => "Enter Acknowledged",
+        3 => "Enter Succeeded",
+        4 => "Enter Failed",
+        5 => "Exit",
+        _ => "Unknown",
+    };
+    if action == 4 {
+        let reason = match data {
+            0 => "Unknown cause",
+            1 => "Cable not EPR capable",
+            2 => "Source failed to become VCONN source",
+            3 => "EPR Mode Capable bit not set in RDO",
+            4 => "Source unable to enter EPR Mode",
+            5 => "EPR Mode Capable bit not set in PDO",
+            _ => "Reserved",
+        };
+        format!("EPR_Mode: {} ({})", action_name, reason)
+    } else if action == 1 && data > 0 {
+        format!("EPR_Mode: {} (PDP {}W)", action_name, data)
+    } else {
+        format!("EPR_Mode: {}", action_name)
+    }
+}
+
+fn parse_scedb_summary(pd: &[u8]) -> String {
+    // Source_Capabilities_Extended Data Block (PD 3.2 Table 6-52), 24 bytes after 4-byte headers
+    let off = 4;
+    if pd.len() < off + 24 {
+        return "Source_Capabilities_Extended".into();
+    }
+    let d = &pd[off..];
+    let vid = LittleEndian::read_u16(&d[0..2]);
+    let pid = LittleEndian::read_u16(&d[2..4]);
+    let fw_ver = d[9];
+    let hw_ver = d[10];
+    let pdp = d[23];
+    format!(
+        "SCEDB VID:0x{:04X} PID:0x{:04X} HW:{} FW:{} PDP:{}W",
+        vid, pid, hw_ver, fw_ver, pdp
+    )
 }
 
 // === VDM 解析 ===
@@ -843,38 +1361,25 @@ fn parse_vdm(pd: &[u8]) -> Option<VdmDetail> {
     Some(vdm)
 }
 
-// === PPS RDO 解析 ===
-fn parse_pps_rdo(dword: u32) -> String {
-    let obj_pos = (dword >> 28) & 0xF;
-    let cap_mismatch = (dword >> 26) & 1 != 0;
-    let usb_comm = (dword >> 25) & 1 != 0;
-    let no_suspend = (dword >> 24) & 1 != 0;
-    let out_voltage = ((dword >> 9) & 0xFFF) as f32 * 0.02;
-    // USB PD 规范: PPS RDO Operating Current = bits[6:0], 50mA 单位
-    let op_current = (dword & 0x7F) as f32 * 0.05;
-
-    let mut lines = vec![format!("PPS RDO [ObjPos:{}]", obj_pos)];
-    lines.push(format!("  Output Voltage: {:.2}V", out_voltage));
-    lines.push(format!("  Operating Current: {:.2}A", op_current));
-    lines.push(format!("  Capability Mismatch: {}", if cap_mismatch { "Yes" } else { "No" }));
-    lines.push(format!("  USB Comms Capable: {}", if usb_comm { "Yes" } else { "No" }));
-    lines.push(format!("  No USB Suspend: {}", if no_suspend { "Yes" } else { "No" }));
-
-    lines.join("\n")
+// === 电参数据解析 ===
+fn sanitize_f32(v: f32) -> f32 {
+    if v.is_finite() { v } else { 0.0 }
 }
 
-// === 电参数据解析 ===
 pub fn parse_electrical(data: &[u8]) -> ElectricalData {
     if data.len() < 57 {
         return ElectricalData { voltage: 0.0, current: 0.0, power: 0.0, cc1: 0.0, cc2: 0.0, d_plus: 0.0, d_minus: 0.0 };
     }
-    let v = LittleEndian::read_f32(&data[46..50]);
-    let c = LittleEndian::read_f32(&data[50..54]).abs();
+    let v = sanitize_f32(LittleEndian::read_f32(&data[46..50]));
+    let c = sanitize_f32(LittleEndian::read_f32(&data[50..54])).abs();
     ElectricalData {
-        voltage: v, current: c, power: (v * c).abs(),
-        cc1: data[55] as f32 / 10.0, cc2: data[56] as f32 / 10.0,
-        d_plus: LittleEndian::read_f32(&data[30..34]),
-        d_minus: LittleEndian::read_f32(&data[34..38]),
+        voltage: v,
+        current: c,
+        power: sanitize_f32((v * c).abs()),
+        cc1: sanitize_f32(data[55] as f32 / 10.0),
+        cc2: sanitize_f32(data[56] as f32 / 10.0),
+        d_plus: sanitize_f32(LittleEndian::read_f32(&data[30..34])),
+        d_minus: sanitize_f32(LittleEndian::read_f32(&data[34..38])),
     }
 }
 
@@ -967,71 +1472,104 @@ pub fn extract_cable_info(vdm: &VdmDetail) -> CableInfo {
 ///
 /// 检测逻辑：AVS RDO 的 B27:25 和 B23:22 均为保留位(=0)，
 /// 而 Fixed RDO 的 B22 必须是 1。因此 B23:22 != 0 → Fixed。
-fn parse_epr_rdo_detail(dword: u32) -> (String, Vec<ParsedPdo>) {
+fn parse_epr_rdo_detail(dword: u32, matched_pdo: Option<&ParsedPdo>) -> (String, Vec<ParsedPdo>) {
     let obj_pos = ((dword >> 28) & 0xF) as u8;
     let reserved_high = (dword >> 25) & 0x7; // B27:25 (AVS=0)
     let reserved_low = (dword >> 22) & 0x3;  // B23:22 (AVS=0, Fixed B22=1)
-    let avs_volt_raw = (dword >> 9) & 0x1FFF; // B21:9 (13-bit)
+    let avs_volt_raw = (dword >> 9) & 0x1FFF; // B21:9 (13-bit, 20mV units)
     let avs_volt = avs_volt_raw as f32 * 0.02;
 
-    let is_avs = reserved_high == 0
-        && reserved_low == 0
-        && avs_volt >= 3.0
-        && avs_volt <= 60.0;
+    let is_avs = match matched_pdo.map(|p| p.pdo_type.as_str()) {
+        Some("EPR AVS") => true,
+        Some("EPR Fixed") | Some("Fixed") => false,
+        _ => reserved_high == 0 && reserved_low == 0 && (3.0..=60.0).contains(&avs_volt),
+    };
 
     if is_avs {
         let op_current = (dword & 0x1FF) as f32 * 0.05; // B8:0 (9-bit, 50mA)
+        let no_suspend = (dword >> 24) & 1 != 0;
+        let detail = RdoDetail {
+            obj_pos,
+            rdo_type: "EPR AVS RDO".into(),
+            op_current: Some(op_current),
+            max_current: Some(op_current),
+            op_power: Some(avs_volt * op_current),
+            max_power: Some(avs_volt * op_current),
+            output_voltage: Some(avs_volt),
+            give_back: false,
+            cap_mismatch: false,
+            usb_comm: false,
+            no_suspend,
+            unchunked: false,
+            epr_capable: true,
+            raw: format!("0x{:08X}", dword),
+        };
+        let mut flags = vec!["Requested".into(), "EPR".into(), "AVS".into()];
+        if no_suspend {
+            flags.push("NoSuspend".into());
+        }
         let pdo = ParsedPdo {
             index: obj_pos,
             pdo_type: "EPR AVS".into(),
             voltage: format!("{:.2}", avs_volt),
             current: format!("{:.2}", op_current),
             raw: format!("0x{:08X}", dword),
-            flags: vec!["Requested".into()],
+            flags,
+            role: "Request".into(),
+            min_voltage: Some(avs_volt),
+            max_voltage: Some(avs_volt),
+            max_current: Some(op_current),
+            max_power: Some(avs_volt * op_current),
+            peak_current: None,
+            pdp: None,
+            is_epr: true,
+            description: format!("{:.2}V @ {:.2}A", avs_volt, op_current),
+            rdo_detail: Some(detail),
         };
-        let lines = vec![
+        let lines = [
             format!("EPR AVS RDO [ObjPos:{}]", obj_pos),
             format!("  Output Voltage: {:.2}V", avs_volt),
             format!("  Operating Current: {:.2}A", op_current),
+            format!("  No USB Suspend: {}", if no_suspend { "Yes" } else { "No" }),
         ];
         (lines.join("\n"), vec![pdo])
     } else {
-        // EPR Fixed RDO — 与 SPR Fixed 布局相同
-        let op_current = ((dword >> 10) & 0x3FF) as f32 * 0.01;
-        let max_current = (dword & 0x3FF) as f32 * 0.01;
-        let cap_mismatch = (dword >> 26) & 1 != 0;
-        let usb_comm = (dword >> 25) & 1 != 0;
-        let no_suspend = (dword >> 24) & 1 != 0;
-        let give_back = (dword >> 27) & 1 != 0;
-        let epr_mode = (dword >> 22) & 1 != 0;
-
-        let pdo = ParsedPdo {
-            index: obj_pos,
-            pdo_type: "EPR Fixed".into(),
-            voltage: String::new(), // 来自 Source Cap PDO，稍后补全
-            current: format!("{:.2}", op_current),
-            raw: format!("0x{:08X}", dword),
-            flags: {
-                let mut f = vec!["Requested".into()];
-                if epr_mode { f.push("EPR".into()); }
-                if op_current != max_current { f.push("GiveBack".into()); }
-                f
-            },
-        };
-        let mut lines = vec![format!("EPR RDO [ObjPos:{}]", obj_pos)];
-        lines.push(format!("  EPR Mode: {}", if epr_mode { "Yes" } else { "No" }));
-        lines.push(format!("  Capability Mismatch: {}", if cap_mismatch { "Yes" } else { "No" }));
-        lines.push(format!("  USB Comms Capable: {}", if usb_comm { "Yes" } else { "No" }));
-        lines.push(format!("  No USB Suspend: {}", if no_suspend { "Yes" } else { "No" }));
-        lines.push(format!("  Give Back: {}", if give_back { "Yes" } else { "No" }));
-        lines.push(format!("  Operating Current: {:.2}A", op_current));
-        lines.push(format!("  Max Operating Current: {:.2}A", max_current));
-        (lines.join("\n"), vec![pdo])
+        parse_fixed_rdo_detail(dword, true, matched_pdo)
     }
 }
 
 // === 完整报文解析 ===
 pub fn parse_full_packet(raw_hex: &str) -> ParsedPdPacket {
+    parse_full_packet_with_caps(raw_hex, &[])
+}
+
+/// 批量按原始报文顺序解析（自动携带 Source_Capabilities 上下文用于精确解码 RDO）
+pub fn parse_packet_batch(raw_hex_list: &[String]) -> Vec<ParsedPdPacket> {
+    clear_chunk_buffer();
+    let mut known_caps: Vec<ParsedPdo> = Vec::new();
+    let mut out = Vec::with_capacity(raw_hex_list.len());
+    for raw_hex in raw_hex_list {
+        let pkt = parse_full_packet_with_caps(raw_hex, &known_caps);
+        if (pkt.message_name == "Source_Capabilities"
+            || pkt.message_name == "EPR_Source_Capabilities")
+            && !pkt.pdos.is_empty()
+        {
+            let is_chunked = pkt
+                .header
+                .as_ref()
+                .and_then(|h| h.ext_header.as_ref())
+                .is_some_and(|e| e.chunked);
+            if !is_chunked || pkt.pdos.len() >= known_caps.len() {
+                known_caps = pkt.pdos.clone();
+            }
+        }
+        out.push(pkt);
+    }
+    clear_chunk_buffer();
+    out
+}
+
+pub fn parse_full_packet_with_caps(raw_hex: &str, known_caps: &[ParsedPdo]) -> ParsedPdPacket {
     let bytes = hex_to_bytes(raw_hex);
     let (pd, sop) = strip_k2_frame(&bytes);
     let header = parse_header(&pd, &sop);
@@ -1060,89 +1598,71 @@ pub fn parse_full_packet(raw_hex: &str) -> ParsedPdPacket {
         .map(|h| h.message_type_name.clone())
         .unwrap_or_else(|| "Unknown".into());
 
-    // 解析 PDO (Source/Sink Capabilities/EPR)
-    // 排除 Vendor_Defined (15)，其数据对象是 VDM 不是 PDO
-    let pdos = if header.as_ref().map_or(false, |h| {
-        h.num_objects > 0
-            && (h.message_type == 1 || h.message_type == 4 || h.message_type == 16 || h.message_type == 17)
-    }) {
+    // 仅对真正的 PDO 消息解析 PDO（正确区分 Extended 消息号）
+    let pdos = if header
+        .as_ref()
+        .is_some_and(|h| is_pdo_message(h.extended, h.message_type))
+    {
         parse_pdos_from_data(&bytes)
     } else {
         vec![]
     };
 
     // 解析 VDM (Vendor_Defined 或 Vendor_Defined_Extended)
-    let vdm = if header.as_ref().map_or(false, |h| h.message_type == 15 || h.message_type == 30) {
+    let vdm = if header.as_ref().is_some_and(|h| {
+        h.message_type == 15 || (h.extended && h.message_type == 30)
+    }) {
         parse_vdm(&pd)
     } else {
         None
     };
 
-    // 解析 RDO (Request / EPR_Request) — 区分 Fixed/PPS/EPR AVS
-    let is_request_msg = header.as_ref().map_or(false, |h| {
-        h.num_objects > 0 && (h.message_type == 2 || h.message_type == 9)
+    // 解析 RDO (Request / EPR_Request) — 结合已知 Source_Capabilities 准确区分 Fixed / Variable / Battery / PPS / SPR AVS / EPR AVS
+    let is_request_msg = header.as_ref().is_some_and(|h| {
+        !h.extended && h.num_objects > 0 && (h.message_type == 2 || h.message_type == 9)
     });
-    let req_data_offset = if header.as_ref().map_or(false, |h| h.extended) { 4 } else { 2 };
+    let req_data_offset = if header.as_ref().is_some_and(|h| h.extended) { 4 } else { 2 };
 
     let (summary, request_pdos) = if is_request_msg && pd.len() >= req_data_offset + 4 {
         let rdo_dword = LittleEndian::read_u32(&pd[req_data_offset..req_data_offset + 4]);
         let msg_type = header.as_ref().map(|h| h.message_type).unwrap_or(0);
+        let obj_pos = ((rdo_dword >> 28) & 0xF) as u8;
+        let matched = known_caps.iter().find(|p| p.index == obj_pos);
         if msg_type == 9 {
-            // EPR_Request — 区分 EPR Fixed 和 EPR AVS
-            parse_epr_rdo_detail(rdo_dword)
+            parse_epr_rdo_detail(rdo_dword, matched)
         } else {
-            // SPR Request — 区分 Fixed 和 PPS
-            let obj_pos = ((rdo_dword >> 28) & 0xF) as u8;
-            // PPS RDO: bits 8:7 为保留位(必须为0)，电压在 bits 24:9
-            // Fixed RDO: bits 8:7 是 Max Operating Current 的一部分
-            let pps_volt_raw = (rdo_dword >> 9) & 0x7FFF;
-            let pps_volt = pps_volt_raw as f32 * 0.02;
-            // PPS 检测需同时满足四项（避免 Fixed RDO 被误判为 PPS）:
-            // 1. b31-b30 == 01 (RDO type = PPS)
-            // 2. GiveBack=0 (PPS RDO 不支持 GiveBack)
-            // 3. 电压范围合理 (3.0V ~ 60.0V)
-            // 4. bits[8:7] == 0 (PPS RDO 保留位必须为 0；Fixed RDO 此处是 MaxCurrent 字段)
-            let rdo_type_bits = (rdo_dword >> 30) & 0x3;
-            let is_pps = rdo_type_bits == 1
-                && (rdo_dword >> 27) & 1 == 0
-                && pps_volt >= 3.0 && pps_volt <= 60.0
-                && (rdo_dword >> 7) & 0x3 == 0;
-            let (text, pdo) = if is_pps {
-                // PPS Operating Current: USB PD 规范 bits[6:0], 50mA 单位
-                let op_current = (rdo_dword & 0x7F) as f32 * 0.05;
-                let pdo = ParsedPdo {
-                    index: obj_pos,
-                    pdo_type: "SPR PPS".into(),
-                    voltage: format!("{:.1}", pps_volt),
-                    current: format!("{:.2}", op_current),
-                    raw: format!("0x{:08X}", rdo_dword),
-                    flags: vec!["Requested".into()],
-                };
-                (parse_pps_rdo(rdo_dword), vec![pdo])
-            } else {
-                let op_current = ((rdo_dword >> 10) & 0x3FF) as f32 * 0.01;
-                let max_current = (rdo_dword & 0x3FF) as f32 * 0.01;
-                let pdo = ParsedPdo {
-                    index: obj_pos,
-                    pdo_type: "Fixed".into(),
-                    voltage: String::new(), // 电压来自 Source Cap PDO，此处留空
-                    current: format!("{:.2}", op_current),
-                    raw: format!("0x{:08X}", rdo_dword),
-                    flags: {
-                        let mut f = vec!["Requested".into()];
-                        if op_current != max_current { f.push("GiveBack".into()); }
-                        f
-                    },
-                };
-                (parse_rdo(rdo_dword), vec![pdo])
-            };
-            (text, pdo)
+            match matched.map(|p| p.pdo_type.as_str()) {
+                Some("Battery") => parse_battery_rdo_detail(rdo_dword, matched),
+                Some("SPR PPS") => parse_pps_or_spr_avs_rdo_detail(rdo_dword, false),
+                Some("SPR AVS") => parse_pps_or_spr_avs_rdo_detail(rdo_dword, true),
+                Some("Fixed") | Some("EPR Fixed") | Some("Variable") => {
+                    parse_fixed_rdo_detail(rdo_dword, false, matched)
+                }
+                _ => {
+                    // 无上下文回退：严格检查 PPS/AVS 保留位 B21=0 与 B8:7=0（不再错误检查 B31:B30！）
+                    let pps_volt_raw = (rdo_dword >> 9) & 0xFFF; // B20:9 (12-bit)
+                    let pps_volt = pps_volt_raw as f32 * 0.02;
+                    let is_pps_like = ((rdo_dword >> 21) & 1) == 0
+                        && ((rdo_dword >> 7) & 0x3) == 0
+                        && ((rdo_dword >> 27) & 1) == 0
+                        && (3.0..=50.0).contains(&pps_volt);
+                    if is_pps_like {
+                        parse_pps_or_spr_avs_rdo_detail(rdo_dword, false)
+                    } else {
+                        parse_fixed_rdo_detail(rdo_dword, false, None)
+                    }
+                }
+            }
         }
+    } else if header.as_ref().is_some_and(|h| !h.extended && h.message_type == 10) {
+        (parse_epr_mode_summary(&pd, false), vec![])
+    } else if header.as_ref().is_some_and(|h| h.extended && h.message_type == 1) {
+        (parse_scedb_summary(&pd), vec![])
     } else if !pdos.is_empty() {
         (pdos.iter().map(|p| format!("[{}] {} {} {}", p.index, p.pdo_type, p.voltage, p.current)).collect::<Vec<_>>().join(", "), vec![])
     } else if let Some(ref vdm) = vdm {
         let svdm_ver = if vdm.command_type == "Structured" {
-            let is_ext = header.as_ref().map_or(false, |h| h.extended);
+            let is_ext = header.as_ref().is_some_and(|h| h.extended);
             let vdm_off = if is_ext { 4 } else { 2 };
             let vdm_header = if pd.len() >= vdm_off + 4 { LittleEndian::read_u32(&pd[vdm_off..vdm_off + 4]) } else { 0 };
             format!(" SVDM v{}.{}", (vdm_header >> 13) & 0x3, 0)
@@ -1172,9 +1692,135 @@ pub fn parse_full_packet(raw_hex: &str) -> ParsedPdPacket {
 
 fn hex_to_bytes(hex: &str) -> Vec<u8> {
     let clean: String = hex.chars().filter(|c| !c.is_whitespace()).collect();
-    if clean.len() % 2 != 0 { return vec![]; }
+    if !clean.len().is_multiple_of(2) { return vec![]; }
     (0..clean.len())
         .step_by(2)
         .filter_map(|i| u8::from_str_radix(&clean[i..i + 2], 16).ok())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_k2_frame(header: u16, objects: &[u32], extended: bool, ext_header: Option<u16>) -> String {
+        let mut pd = Vec::new();
+        pd.extend_from_slice(&header.to_le_bytes());
+        if extended {
+            if let Some(eh) = ext_header {
+                pd.extend_from_slice(&eh.to_le_bytes());
+            }
+        }
+        for obj in objects {
+            pd.extend_from_slice(&obj.to_le_bytes());
+        }
+        let mut frame = vec![0xFE, (pd.len() + 1) as u8, 0xE0];
+        frame.extend_from_slice(&pd);
+        frame.iter().map(|b| format!("{:02X}", b)).collect()
+    }
+
+    #[test]
+    fn parses_source_and_sink_fixed_pdos_accurately() {
+        // Source 5V/3A (DRP=1, ExtPwr=1, USBComm=1, EPR=1, Peak=1)
+        let src_5v = (1 << 29) | (1 << 27) | (1 << 26) | (1 << 23) | (1 << 20) | (100 << 10) | 300;
+        let src_hex = make_k2_frame(0x11A1, &[src_5v], false, None);
+        let src_pkt = parse_full_packet(&src_hex);
+        assert_eq!(src_pkt.pdos.len(), 1);
+        let p = &src_pkt.pdos[0];
+        assert_eq!(p.pdo_type, "Fixed");
+        assert_eq!(p.role, "Source");
+        assert_eq!(p.voltage, "5.00");
+        assert_eq!(p.current, "3.00");
+        assert!(p.flags.contains(&"DRP".to_string()));
+        assert!(p.flags.contains(&"EPR".to_string()));
+        assert!(p.flags.contains(&"Peak:1".to_string()));
+        assert_eq!(p.max_power, Some(15.0));
+
+        // Sink 5V/3A (HigherCap=1, FRS=3.0A@5V -> bits 24:23 = 3)
+        let snk_5v = (1 << 28) | (3 << 23) | (100 << 10) | 300;
+        let snk_hex = make_k2_frame(0x1144, &[snk_5v], false, None);
+        let snk_pkt = parse_full_packet(&snk_hex);
+        let sp = &snk_pkt.pdos[0];
+        assert_eq!(sp.role, "Sink");
+        assert!(sp.flags.contains(&"HigherCap".to_string()));
+        assert!(sp.flags.contains(&"FRS:3.0A".to_string()));
+        assert!(!sp.flags.contains(&"USBSusp".to_string()));
+    }
+
+    #[test]
+    fn parses_apdo_pps_spr_avs_epr_avs_without_double_unit() {
+        // SPR PPS: 5.0-21.0V, 5.00A, PwrLimited=1
+        let pps = (3 << 30) | (1 << 27) | (210 << 17) | (50 << 8) | 100;
+        // EPR AVS: 15.0-28.0V, 140W, Peak=2
+        let epr_avs = (3 << 30) | (1 << 28) | (2 << 26) | (280 << 17) | (150 << 8) | 140;
+        // SPR AVS: 9-20V, 3.00A@15V, 2.25A@20V
+        let spr_avs = (3 << 30) | (2 << 28) | (300 << 10) | 225;
+
+        let pkt = parse_full_packet(&make_k2_frame(0xB1B1, &[pps, epr_avs, spr_avs], true, Some(12)));
+        assert_eq!(pkt.pdos.len(), 3);
+        assert_eq!(pkt.pdos[0].pdo_type, "SPR PPS");
+        assert_eq!(pkt.pdos[0].voltage, "5.0-21.0");
+        assert_eq!(pkt.pdos[0].current, "5.00");
+        assert!(pkt.pdos[0].flags.contains(&"PwrLimited".to_string()));
+
+        assert_eq!(pkt.pdos[1].pdo_type, "EPR AVS");
+        assert_eq!(pkt.pdos[1].pdp, Some(140));
+        assert!(pkt.pdos[1].is_epr);
+
+        assert_eq!(pkt.pdos[2].pdo_type, "SPR AVS");
+        assert_eq!(pkt.pdos[2].voltage, "9-20");
+        assert_eq!(pkt.pdos[2].current, "3.00/2.25");
+        assert_eq!(pkt.pdos[2].max_power, Some(45.0));
+    }
+
+    #[test]
+    fn fixed_rdo_at_objpos_4_not_misclassified_as_pps() {
+        let src_20v = (400 << 10) | 500; // 20V 5A
+        let caps = parse_full_packet(&make_k2_frame(0x41A1, &[100 << 10 | 300, 180 << 10 | 300, 300 << 10 | 300, src_20v], false, None));
+        // Fixed RDO ObjPos=4 (rdo_type_bits == 1!), CapMismatch=0, USBComm=1, Op=3.00A, Max=5.00A
+        let rdo = (4 << 28) | (1 << 25) | (300 << 10) | 500;
+        let req_pkt = parse_full_packet_with_caps(&make_k2_frame(0x1082, &[rdo], false, None), &caps.pdos);
+        assert_eq!(req_pkt.pdos[0].pdo_type, "Fixed");
+        assert_eq!(req_pkt.pdos[0].voltage, "20.00");
+        assert_eq!(req_pkt.pdos[0].current, "3.00");
+        assert!(req_pkt.pdos[0].rdo_detail.is_some());
+    }
+
+    #[test]
+    fn pps_rdo_uses_12bit_voltage_and_ignores_no_suspend_bit() {
+        let pps = (3 << 30) | (210 << 17) | (50 << 8) | 100;
+        let caps = parse_full_packet(&make_k2_frame(0x11A1, &[pps], false, None));
+        // PPS RDO ObjPos=1, NoSuspend=1 (bit 24!), Output=11.00V (550 * 20mV), OpCurrent=3.00A (60 * 50mA)
+        let pps_rdo = (1 << 28) | (1 << 24) | (550 << 9) | 60;
+        let req_pkt = parse_full_packet_with_caps(&make_k2_frame(0x1082, &[pps_rdo], false, None), &caps.pdos);
+        let p = &req_pkt.pdos[0];
+        assert_eq!(p.pdo_type, "SPR PPS");
+        assert_eq!(p.voltage, "11.00");
+        assert_eq!(p.current, "3.00");
+        assert!(p.rdo_detail.as_ref().unwrap().no_suspend);
+    }
+
+    #[test]
+    fn scedb_not_misparsed_as_pdo_and_epr_mode_decoded() {
+        // Extended msg type 1 = Source_Capabilities_Extended (24 bytes)
+        let scedb_objs = [0x01402B0Eu32, 0x00001234, 0x00000201, 0, 0, 0x8C000000];
+        let scedb = parse_full_packet(&make_k2_frame(0xE1A1, &scedb_objs, true, Some(24)));
+        assert!(scedb.pdos.is_empty());
+        assert!(scedb.summary.contains("PDP:140W"));
+
+        // Non-extended msg type 10 = EPR_Mode Enter Succeeded
+        let epr_mode = parse_full_packet(&make_k2_frame(0x108A, &[3u32 << 24], false, None));
+        assert!(epr_mode.summary.contains("Enter Succeeded"));
+    }
+
+    #[test]
+    fn parses_epr_sink_capabilities_extended_msg_18() {
+        let snk_28v = (560 << 10) | 500;
+        let pkt = parse_full_packet(&make_k2_frame(0x91B2, &[snk_28v], true, Some(4)));
+        assert_eq!(pkt.message_name, "EPR_Sink_Capabilities");
+        assert_eq!(pkt.pdos.len(), 1);
+        assert_eq!(pkt.pdos[0].pdo_type, "EPR Fixed");
+        assert_eq!(pkt.pdos[0].role, "Sink");
+        assert_eq!(pkt.pdos[0].voltage, "28.00");
+    }
 }

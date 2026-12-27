@@ -51,65 +51,13 @@ function shortType(t: string): string {
   return t
 }
 
-/**
- * 匹配当前使用的 PDO — 优先通过 ObjPos 直接匹配（后端已精确匹配好），
- * 兼容旧格式：尝试从 activePdo 文本中解析类型+电压
- */
+/** 直接通过后端/解析器提供的 ObjPos 索引匹配当前使用的 PDO */
 const activePdoMatch = computed(() => {
-  if (dataStore.pdos.length === 0) return undefined
-
-  // 优先：直接用 ObjPos 查找（后端 hid.rs 已通过 RDO ObjPos 精确匹配 PDO）
-  if (dataStore.activePdoIndex !== null) {
-    const found = dataStore.pdos.find(p => p.index === dataStore.activePdoIndex)
-    if (found) {
-      // 跳过无效/保留 PDO
-      const t = found.pdo_type.replace('SPR ', '').replace('EPR ', '')
-      if (t !== 'Invalid' && t !== 'Reserved') return found
-    }
-  }
-
-  // 兼容：旧格式文本解析（activePdo 字符串如 "Fixed 28V 5A"）
-  const active = dataStore.activePdo
-  if (!active || active === '--') return undefined
-
-  const parts = active.split(' ')
-  if (parts.length < 2) return undefined
-
-  const typePart = parts.length >= 3
-    ? parts.slice(0, -2).join(' ')
-    : parts[0] ?? ''
-  const voltToken = parts.length >= 3 ? parts[parts.length - 2] : parts[parts.length - 1]
-  const voltPart = voltToken.replace(/V$/i, '')
-
-  if (!typePart) return undefined
-
-  const cleanType = (s: string) => s.replace(/^(SPR|EPR)\s+/i, '')
-  const matchType = cleanType(typePart)
-  const activeV = parseFloat(voltPart)
-
-  const found = dataStore.pdos.find(p => {
-    const pdoType = cleanType(p.pdo_type)
-    if (pdoType === 'Invalid' || pdoType === 'Reserved') return false
-    if (isNaN(activeV)) return pdoType.toUpperCase() === matchType.toUpperCase()
-    if (p.voltage.includes('-')) {
-      const [vMin, vMax] = p.voltage.split('-').map(parseFloat)
-      if (!isNaN(vMin) && !isNaN(vMax)) {
-        return pdoType.toUpperCase() === matchType.toUpperCase() && activeV >= vMin && activeV <= vMax
-      }
-    }
-    const pdoV = parseFloat(p.voltage)
-    if (!isNaN(pdoV)) {
-      return pdoType.toUpperCase() === matchType.toUpperCase() && pdoV === activeV
-    }
-    return false
-  })
-  if (found) return found
-
-  // 兼容旧 ObjPos 文本格式
-  const m = active.match(/ObjPos:\s*(\d+)/i)
-  if (m) return dataStore.pdos.find(p => p.index === parseInt(m[1]))
-
-  return undefined
+  if (dataStore.pdos.length === 0 || dataStore.activePdoIndex === null) return undefined
+  const found = dataStore.pdos.find(p => p.index === dataStore.activePdoIndex)
+  if (!found) return undefined
+  const t = found.pdo_type.replace('SPR ', '').replace('EPR ', '')
+  return (t !== 'Invalid' && t !== 'Reserved') ? found : undefined
 })
 </script>
 
@@ -143,9 +91,16 @@ const activePdoMatch = computed(() => {
               <div class="pdo-idx">{{ pdo.index }}</div>
               <div class="pdo-info">
                 <div class="pdo-voltage">{{ pdo.voltage }}V / {{ formatCurrent(pdo.current) }}</div>
-                <div class="pdo-type">{{ shortType(pdo.pdo_type) }}</div>
+                <div class="pdo-type-row">
+                  <span class="pdo-type">{{ shortType(pdo.pdo_type) }}</span>
+                  <span v-for="f in pdo.flags.slice(0, 4)" :key="f" class="pdo-f">{{ f }}</span>
+                </div>
+                <div class="pdo-sub mono">
+                  <span>{{ pdo.raw }}</span>
+                  <span v-if="pdo.peak_current"> · {{ pdo.peak_current }}</span>
+                </div>
               </div>
-              <div class="pdo-power">{{ calculatePower(pdo.voltage, pdo.current) }}</div>
+              <div class="pdo-power">{{ pdo.max_power ? `${Math.round(pdo.max_power)}W` : calculatePower(pdo.voltage, pdo.current) }}</div>
             </div>
           </div>
           <div v-else class="pdo-grid-empty">--</div>
@@ -204,20 +159,22 @@ const activePdoMatch = computed(() => {
 .pdo-idx { width: 28px; height: 28px; border-radius: 50%; background: var(--canvas-soft); border: 1px solid var(--hairline); display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; color: var(--muted); flex-shrink: 0; }
 .pdo-info { flex: 1; min-width: 0; }
 .pdo-voltage { font-size: 14px; font-weight: 600; color: var(--ink); font-family: var(--font-mono); }
-.pdo-type { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.3px; }
+.pdo-type-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-top: 2px; }
+.pdo-type { font-size: 10px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.3px; }
+.pdo-sub { font-size: 9px; color: var(--muted-soft); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pdo-power { font-size: 14px; font-weight: 700; color: var(--color-power); font-family: var(--font-mono); flex-shrink: 0; white-space: nowrap; }
 .pdo-flags { display: flex; gap: 3px; }
-.pdo-f { font-size: 10px; padding: 1px 5px; border-radius: 3px; background: rgba(0,0,0,0.04); color: var(--muted); }
+.pdo-f { font-size: 9px; font-weight: 600; padding: 1px 4px; border-radius: 3px; background: var(--surface-strong); color: var(--muted); }
 
-.pdo-type-tag { font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 3px; background: rgba(168,200,232,0.15); color: #2563eb; }
-.pdo-tag-fixed { background: rgba(168,200,232,0.15); color: #2563eb; }
-.pdo-tag-epr-fixed { background: rgba(251,191,36,0.14); color: #b45309; }
-.pdo-tag-spr-pps { background: rgba(244,197,168,0.15); color: #b45309; }
-.pdo-tag-epr-avs { background: rgba(200,184,224,0.15); color: #7c3aed; }
-.pdo-tag-battery { background: rgba(167,229,211,0.15); color: #16a34a; }
-.pdo-tag-variable { background: rgba(232,184,196,0.15); color: #db2777; }
-.pdo-tag-invalid { background: rgba(156,163,175,0.12); color: var(--muted-soft); text-decoration: line-through; }
-.pdo-tag-reserved { background: rgba(156,163,175,0.12); color: var(--muted-soft); }
+.pdo-type-tag { font-size: 10px; font-weight: 600; padding: 1px 6px; border-radius: 3px; background: var(--pdo-fixed-bg); color: var(--pdo-fixed-fg); }
+.pdo-tag-fixed { background: var(--pdo-fixed-bg); color: var(--pdo-fixed-fg); }
+.pdo-tag-epr-fixed { background: var(--pdo-epr-fixed-bg); color: var(--pdo-epr-fixed-fg); }
+.pdo-tag-spr-pps { background: var(--pdo-pps-bg); color: var(--pdo-pps-fg); }
+.pdo-tag-epr-avs { background: var(--pdo-avs-bg); color: var(--pdo-avs-fg); }
+.pdo-tag-battery { background: var(--pdo-batt-bg); color: var(--pdo-batt-fg); }
+.pdo-tag-variable { background: var(--pdo-var-bg); color: var(--pdo-var-fg); }
+.pdo-tag-invalid { background: var(--surface-strong); color: var(--muted-soft); text-decoration: line-through; }
+.pdo-tag-reserved { background: var(--surface-strong); color: var(--muted-soft); }
 
 .pdo-section-title { font-size: 11px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.3px; margin-top: 2px; }
 .text-muted { color: var(--muted-soft) !important; }

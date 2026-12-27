@@ -68,8 +68,8 @@ function getRoleClass(role: string): string {
           <span v-if="pkt.power_role" class="role-tag" :class="getRoleClass(pkt.power_role)">{{ pkt.power_role }}</span>
         </span>
         <span class="c-data-role">
-          <span v-if="pkt.data_role && pkt.data_role !== '-'" class="role-tag" :class="pkt.data_role === 'DFP' ? 'role-src' : 'role-snk'">{{ pkt.data_role }}</span>
-          <span v-else-if="pkt.data_role === '-'" class="role-tag role-na">-</span>
+          <span v-if="pkt.data_role && pkt.data_role !== '-' && pkt.data_role !== '--'" class="role-tag" :class="pkt.data_role === 'DFP' ? 'role-src' : 'role-snk'">{{ pkt.data_role }}</span>
+          <span v-else-if="pkt.data_role === '-' || pkt.data_role === '--'" class="role-tag role-na">--</span>
         </span>
         <span class="c-raw mono" :title="pkt.raw">{{ formatRawHex(pkt.raw) }}</span>
       </div>
@@ -85,11 +85,12 @@ function getRoleClass(role: string): string {
 .pkt { display: flex; flex-direction: column; height: 100%; font-size: 12px; }
 
 .pkt-head {
-  display: grid; grid-template-columns: 32px 76px 44px 140px 72px 52px 1fr;
-  gap: 2px; padding: 6px 10px;
+  display: grid; grid-template-columns: 24px 66px 40px minmax(150px, 1.5fr) 62px 46px minmax(64px, 1fr);
+  gap: 5px; padding: 6px 10px;
   background: var(--canvas-soft); border-radius: var(--r-sm);
+  border: 1px solid var(--hairline-soft);
   font-size: 10px; font-weight: 600; color: var(--muted);
-  text-transform: uppercase; letter-spacing: 0.3px;
+  letter-spacing: 0.2px;
   flex-shrink: 0; position: sticky; top: 0; z-index: 2;
 }
 
@@ -98,51 +99,46 @@ function getRoleClass(role: string): string {
   transition: color 0.1s;
 }
 .c-time:hover, .c-msg:hover { color: var(--ink); }
-.sort-icon { font-size: 12px; opacity: 0.6; }
+.sort-icon { font-size: 12px; opacity: 0.7; }
 
-.pkt-body { flex: 1; overflow-y: auto; }
+.pkt-body { flex: 1; overflow-y: auto; margin-top: 2px; }
 
 .pkt-row {
-  display: grid; grid-template-columns: 32px 76px 44px 140px 72px 52px 1fr;
-  gap: 2px; padding: 4px 10px;
+  display: grid; grid-template-columns: 24px 66px 40px minmax(150px, 1.5fr) 62px 46px minmax(64px, 1fr);
+  gap: 5px; padding: 5px 10px; align-items: center;
   border-bottom: 1px solid var(--hairline-soft);
   cursor: pointer; transition: background 0.1s;
 }
-.pkt-row:hover { background: rgba(0,0,0,0.025); }
-.pkt-sel { background: rgba(168,200,232,0.15) !important; box-shadow: inset 3px 0 0 var(--gradient-sky); }
+.pkt-row:hover { background: var(--surface-hover); }
+.pkt-sel { background: var(--primary-soft) !important; box-shadow: inset 3px 0 0 var(--primary); }
 
-.pkt-empty { padding: 48px; text-align: center; color: var(--muted-soft); display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.pkt-empty { padding: 48px; text-align: center; color: var(--muted); display: flex; flex-direction: column; align-items: center; gap: 8px; }
 
-.c-idx { color: var(--muted-soft); }
+.c-idx { color: var(--muted); font-size: 11px; }
 .c-time { color: var(--muted); font-size: 11px; }
-.c-msg { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-msg { font-weight: 500; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .c-power-role, .c-data-role { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.c-raw { color: var(--body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.c-raw { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
 
-.sop-tag { font-size: 9px; font-weight: 600; padding: 1px 4px; border-radius: 3px; background: rgba(0,0,0,0.04); color: var(--muted); }
-.sop-sopp { background: rgba(200,184,224,0.15); color: #7c3aed; }
-.sop-soppp { background: rgba(244,197,168,0.15); color: #b45309; }
+.sop-tag { font-size: 9px; font-weight: 600; padding: 1px 5px; border-radius: 3px; background: var(--surface-strong); color: var(--muted); }
+.sop-sopp { background: var(--pdo-avs-bg); color: var(--pdo-avs-fg); }
+.sop-soppp { background: var(--pdo-pps-bg); color: var(--pdo-pps-fg); }
 
-.role-tag { font-size: 9px; font-weight: 600; padding: 1px 4px; border-radius: 3px; white-space: nowrap; }
-.role-src { background: rgba(210,153,34,0.15); color: #b45309; }
-.role-snk { background: rgba(88,166,255,0.15); color: #2563eb; }
-.role-cable { background: rgba(200,184,224,0.15); color: #7c3aed; }
-.role-na { background: rgba(0,0,0,0.04); color: var(--muted-soft); }
+.role-tag { font-size: 9px; font-weight: 600; padding: 1px 5px; border-radius: 3px; white-space: nowrap; }
+.role-src { background: var(--pdo-epr-fixed-bg); color: var(--pdo-epr-fixed-fg); }
+.role-snk { background: var(--pdo-fixed-bg); color: var(--pdo-fixed-fg); }
+.role-cable { background: var(--pdo-avs-bg); color: var(--pdo-avs-fg); }
+.role-na { background: var(--surface-strong); color: var(--muted-soft); }
 
-.r-cap { background: rgba(168,200,232,0.06); }
-.r-req { background: rgba(200,184,224,0.06); }
-.r-accept .c-msg { color: #16a34a; }
-.r-reject { background: rgba(232,184,196,0.06); }
-.r-reject .c-msg { color: #dc2626; }
-.r-psrdy { background: rgba(244,197,168,0.06); }
-.r-psrdy .c-msg { color: #b45309; }
-.r-wait { background: rgba(232,184,196,0.04); }
-.r-reset { background: rgba(232,184,196,0.12); font-weight: 600; }
-.r-alert { background: rgba(248,81,73,0.04); }
+.r-cap { background: color-mix(in srgb, var(--pdo-fixed-bg) 45%, transparent); }
+.r-req { background: color-mix(in srgb, var(--pdo-avs-bg) 45%, transparent); }
+.r-accept .c-msg { color: var(--pdo-batt-fg); }
+.r-reject { background: var(--semantic-error-soft); }
+.r-reject .c-msg { color: var(--semantic-error); }
+.r-psrdy { background: color-mix(in srgb, var(--pdo-pps-bg) 40%, transparent); }
+.r-psrdy .c-msg { color: var(--pdo-pps-fg); }
+.r-wait { background: color-mix(in srgb, var(--pdo-var-bg) 40%, transparent); }
+.r-reset { background: var(--semantic-error-soft); font-weight: 600; }
+.r-alert { background: var(--semantic-error-soft); }
 .r-crc { opacity: 0.55; }
-
-[data-theme='dark'] .pkt-row:hover { background: rgba(255,255,255,0.03); }
-[data-theme='dark'] .pkt-sel { background: rgba(168,200,232,0.1) !important; }
-[data-theme='dark'] .sop-tag { background: rgba(255,255,255,0.06); }
-[data-theme='dark'] .role-na { background: rgba(255,255,255,0.06); }
 </style>

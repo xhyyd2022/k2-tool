@@ -14,7 +14,7 @@ export interface AppSettings {
   startThreshold: number
   delayPause: number
   exportPath: string
-  showDevTools: boolean
   debugMode: boolean
   recordingMode: RecordingMode
+  autoSaveDb: boolean
 }

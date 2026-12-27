@@ -8,6 +8,8 @@ export interface DeviceInfo {
   product_id: number
   product_name: string
   manufacturer: string
+  serial_number?: string
+  path?: string
   connected: boolean
 }
 

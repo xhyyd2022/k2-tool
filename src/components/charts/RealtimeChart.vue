@@ -46,24 +46,24 @@ function getThemeColors() {
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark'
   return {
     isDark,
-    legendText: style.getPropertyValue('--muted').trim() || '#777169',
-    tooltipBg: isDark ? 'rgba(30,30,30,0.97)' : 'rgba(255,255,255,0.95)',
-    tooltipBorder: style.getPropertyValue('--hairline').trim() || '#e7e5e4',
-    tooltipText: style.getPropertyValue('--ink').trim() || '#0c0a09',
-    axisLine: style.getPropertyValue('--hairline').trim() || '#e7e5e4',
-    axisLabel: style.getPropertyValue('--muted-soft').trim() || '#a8a29e',
-    splitLine: isDark ? '#2a2a2a' : '#f0efed',
-    sliderBorder: style.getPropertyValue('--hairline').trim() || '#e7e5e4',
-    sliderFiller: isDark ? 'rgba(255,255,255,0.04)' : 'rgba(41,37,36,0.06)',
-    sliderHandle: style.getPropertyValue('--body-strong').trim() || '#292524',
-    sliderText: style.getPropertyValue('--muted').trim() || '#777169',
-    dataBgLine: style.getPropertyValue('--hairline-strong').trim() || '#d6d3d1',
-    dataBgArea: isDark ? 'rgba(168,200,232,0.08)' : 'rgba(168,200,232,0.15)',
-    selBgLine: isDark ? '#7eb8e8' : '#a8c8e8',
-    selBgArea: isDark ? 'rgba(168,200,232,0.18)' : 'rgba(168,200,232,0.25)',
-    voltageColor: style.getPropertyValue('--color-voltage').trim() || '#58a6ff',
-    currentColor: style.getPropertyValue('--color-current').trim() || '#f85149',
-    powerColor: style.getPropertyValue('--color-power').trim() || '#d29922',
+    legendText: style.getPropertyValue('--body').trim() || (isDark ? '#d4d4d8' : '#3f3f46'),
+    tooltipBg: isDark ? 'rgba(26,26,26,0.96)' : 'rgba(255,255,255,0.97)',
+    tooltipBorder: style.getPropertyValue('--hairline-strong').trim() || '#d4d4d8',
+    tooltipText: style.getPropertyValue('--ink').trim() || '#09090b',
+    axisLine: style.getPropertyValue('--hairline').trim() || '#e4e4e7',
+    axisLabel: style.getPropertyValue('--muted').trim() || '#52525b',
+    splitLine: isDark ? '#262626' : '#f0f0f2',
+    sliderBorder: style.getPropertyValue('--hairline').trim() || '#e4e4e7',
+    sliderFiller: isDark ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.05)',
+    sliderHandle: style.getPropertyValue('--body-strong').trim() || '#27272a',
+    sliderText: style.getPropertyValue('--muted').trim() || '#52525b',
+    dataBgLine: style.getPropertyValue('--hairline-strong').trim() || '#d4d4d8',
+    dataBgArea: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)',
+    selBgLine: style.getPropertyValue('--muted').trim() || '#52525b',
+    selBgArea: isDark ? 'rgba(255,255,255,0.10)' : 'rgba(0,0,0,0.08)',
+    voltageColor: style.getPropertyValue('--color-voltage').trim() || '#2563eb',
+    currentColor: style.getPropertyValue('--color-current').trim() || '#dc2626',
+    powerColor: style.getPropertyValue('--color-power').trim() || '#b45309',
   }
 }
 
@@ -229,10 +229,25 @@ function initChart() {
     if ('功率 (W)' in selected) dataStore.showPower = selected['功率 (W)']
   })
 
-  // 监听主题切换 → 重建图表颜色
+  // 监听主题切换 → 重建图表颜色并保留已有数据与系列显隐状态
   watch(() => settingsStore.theme, () => {
     if (!chart) return
-    chart.setOption(buildChartOption(), { replaceMerge: ['series', 'xAxis', 'yAxis', 'dataZoom', 'legend', 'tooltip'] })
+    const nextOption = buildChartOption() as any
+    nextOption.xAxis.data = dataStore.chartLabels
+    nextOption.series[0].data = dataStore.chartVoltage
+    nextOption.series[1].data = dataStore.chartCurrent
+    nextOption.series[2].data = dataStore.chartPower
+    nextOption.legend.selected = {
+      '电压 (V)': dataStore.showVoltage,
+      '电流 (A)': dataStore.showCurrent,
+      '功率 (W)': dataStore.showPower,
+    }
+    nextOption.dataZoom[0].start = zoomStart.value
+    nextOption.dataZoom[0].end = zoomEnd.value
+    nextOption.dataZoom[1].start = zoomStart.value
+    nextOption.dataZoom[1].end = zoomEnd.value
+    lastDataLen = dataStore.chartVoltage.length
+    chart.setOption(nextOption, { replaceMerge: ['series', 'xAxis', 'yAxis', 'dataZoom', 'legend', 'tooltip'] })
   })
 }
 

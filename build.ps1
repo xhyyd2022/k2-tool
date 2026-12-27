@@ -1,5 +1,10 @@
 ﻿# WITRN K2 Tool - Build Script
 # Usage: .\build.ps1
+# Optional: .\build.ps1 -Nightly  (启用实验性 rustc 并行前端 / lld / share-generics)
+
+param(
+    [switch]$Nightly
+)
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
@@ -107,8 +112,35 @@ Write-OK "$chunkCount modules ($viteTime s)"
 Write-Step "4" $TotalSteps "Cargo build (release)"
 Write-Host "  First build may take several minutes..." -ForegroundColor DarkGray
 $stepStart = Get-Date
+
+# 自动启用内置 rust-lld 链接器（无需额外安装，兼容 stable）
+$rustcArgs = @()
+if ($Nightly) { $rustcArgs += "+nightly" }
+$rustcArgs += @("--print", "sysroot")
+$sysroot = (& rustc @rustcArgs 2>$null | Out-String).Trim()
+if ($sysroot) {
+    $rustLld = Join-Path $sysroot "lib\rustlib\x86_64-pc-windows-msvc\bin\rust-lld.exe"
+    if (Test-Path $rustLld) {
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $rustLld
+        Write-Host "  Using linker: rust-lld.exe" -ForegroundColor DarkGray
+    }
+}
+
+# 若安装了 sccache 自动启用编译缓存
+if (Get-Command sccache -ErrorAction SilentlyContinue) {
+    $env:RUSTC_WRAPPER = "sccache"
+    Write-Host "  Using cache : sccache" -ForegroundColor DarkGray
+}
+
+# 实验性 nightly 并行前端与泛型共享
+if ($Nightly) {
+    $env:RUSTFLAGS = "-Z threads=0 -Z linker-features=+lld -Z share-generics=y"
+    Write-Host "  Experimental: -Z threads=0 -Z linker-features=+lld -Z share-generics=y" -ForegroundColor DarkGray
+}
+
 Push-Location "$ProjectDir\src-tauri"
-$cargoOut = & cmd /c "cargo build --release 2>&1" | Out-String
+$cargoCmd = if ($Nightly) { "cargo +nightly build --release 2>&1" } else { "cargo build --release 2>&1" }
+$cargoOut = & cmd /c $cargoCmd | Out-String
 Pop-Location
 $cargoOut | Add-Content $LogFile -Encoding UTF8
 if ($LASTEXITCODE -ne 0) {

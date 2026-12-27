@@ -25,6 +25,24 @@ export interface ExtendedHeader {
   request_chunk: boolean
 }
 
+/** RDO（请求数据对象）完整解码字段 */
+export interface RdoDetail {
+  obj_pos: number
+  rdo_type: string
+  op_current: number | null
+  max_current: number | null
+  op_power: number | null
+  max_power: number | null
+  output_voltage: number | null
+  give_back: boolean
+  cap_mismatch: boolean
+  usb_comm: boolean
+  no_suspend: boolean
+  unchunked: boolean
+  epr_capable: boolean
+  raw: string
+}
+
 /** 解析后的 PDO（电源数据对象） */
 export interface ParsedPdo {
   index: number
@@ -33,6 +51,16 @@ export interface ParsedPdo {
   current: string
   raw: string
   flags: string[]
+  role: string
+  min_voltage: number | null
+  max_voltage: number | null
+  max_current: number | null
+  max_power: number | null
+  peak_current: string | null
+  pdp: number | null
+  is_epr: boolean
+  description: string
+  rdo_detail: RdoDetail | null
 }
 
 /** VDM（厂商定义消息）详情 */

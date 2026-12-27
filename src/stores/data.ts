@@ -70,6 +70,15 @@ export const useDataStore = defineStore('data', () => {
   const pauseCountdown = ref(0)
   let pauseCountdownTimer: ReturnType<typeof setInterval> | null = null
 
+  // ===== SQLite 会话追踪 =====
+  const activeSessionId = ref<number | null>(null)
+  const activeSessionUid = ref<string | null>(null)
+
+  function setActiveSession(id: number | null, uid: string | null) {
+    activeSessionId.value = id
+    activeSessionUid.value = uid
+  }
+
   // ----- 录制控制 -----
 
   /** 开始手动录制 */
@@ -257,11 +266,7 @@ export const useDataStore = defineStore('data', () => {
         if (!canRecord) {
           isRecording.value = false
           clearPauseCountdown()
-          electrical.value = { ...electrical.value, ...ZERO_ELECTRICAL }
           return
-        }
-        if (pauseCountdown.value > 0 && source.current < pauseThreshold) {
-          electrical.value = { ...electrical.value, ...ZERO_ELECTRICAL }
         }
       }
     }
@@ -300,6 +305,15 @@ export const useDataStore = defineStore('data', () => {
   function setCableInfo(info: CableInfo) { cableInfo.value = info }
   function setSourceInfo(info: SourceInfo) { sourceInfo.value = info }
   function setPackets(list: PacketItem[]) { packets.value = list; packetCount.value = list.length }
+  function appendPackets(list: PacketItem[]) {
+    if (list.length === 0) return
+    const next = [...packets.value, ...list]
+    if (next.length > 20000) {
+      next.splice(0, next.length - 20000)
+    }
+    packets.value = next
+    packetCount.value = next.length
+  }
 
   // ----- 重置方法 -----
 
@@ -398,11 +412,13 @@ export const useDataStore = defineStore('data', () => {
 
   return {
     // 状态
-    electrical, handshakeMode, specRev, packetCount, pdos, activePdo, activePdoIndex, packets, cableInfo, sourceInfo,
+    electrical, rawElectrical, handshakeMode, specRev, packetCount, pdos, activePdo, activePdoIndex, packets, cableInfo, sourceInfo,
     chartVoltage, chartCurrent, chartPower, chartLabels, recordingPaused, isRecording, manualRecording, userPaused, pauseCountdown,
     showVoltage, showCurrent, showPower,
+    activeSessionId, activeSessionUid,
     // 方法
-    updateElectrical, smoothData, publishElectrical, shouldCommitChart, addChartPoint, setHandshake, setSpecRev, setPdos, setActivePdo, setActivePdoIndex, setPackets, setCableInfo, setSourceInfo,
+    updateElectrical, smoothData, publishElectrical, shouldCommitChart, addChartPoint, setHandshake, setSpecRev, setPdos, setActivePdo, setActivePdoIndex, setPackets, appendPackets, setCableInfo, setSourceInfo,
+    setActiveSession,
     resetChart, resetCards, resetHome, resetLive, resetPdos, reset,
     startRecording, stopRecording, resumeRecording,
     toggleVoltage, toggleCurrent, togglePower,

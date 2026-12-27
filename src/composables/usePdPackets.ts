@@ -2,6 +2,7 @@ import { ref, computed } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { useExport } from './useExport'
 import { useToast } from './useToast'
+import { resetPacketCursor } from './useHid'
 import { useDataStore, useDeviceStore } from '@/stores'
 import type { ParsedPdPacket, PacketItem, CableInfo, SourceInfo, VdmDetail } from '@/types'
 
@@ -103,18 +104,23 @@ export function usePdPackets() {
 
   // ----- 导入导出 -----
 
-  /** 解析导入的原始数据为 PacketItem 列表 */
+  /** 批量从原始十六进制解析导入的报文（一次 IPC，自动携带 Source_Capabilities 上下文） */
   async function parseImportedPackets(imported: { index: number; time: string; raw: string }[]): Promise<PacketItem[]> {
-    const result: PacketItem[] = []
-    for (const p of imported) {
-      try {
-        const detail = await invoke<ParsedPdPacket>('parse_pd_packet', { rawHex: p.raw })
-        result.push({ index: p.index, time: p.time, name: detail.message_name, raw: p.raw, sop: detail.sop, detail })
-      } catch {
-        result.push({ index: p.index, time: p.time, name: 'Unknown', raw: p.raw, sop: 'SOP' })
+    if (imported.length === 0) return []
+    const details = await invoke<ParsedPdPacket[]>('parse_pd_packets', {
+      rawHexList: imported.map(p => p.raw),
+    })
+    return imported.map((p, i) => {
+      const detail = details[i]
+      return {
+        index: p.index,
+        time: p.time,
+        name: detail?.message_name ?? 'Unknown',
+        raw: p.raw,
+        sop: detail?.sop ?? 'SOP',
+        detail,
       }
-    }
-    return result
+    })
   }
 
   /** 从文件导入 PD 日志 */
@@ -149,6 +155,7 @@ export function usePdPackets() {
   /** 清除 PDO 页面报文日志 — 仅清空报文列表，不触碰主页面的实时状态 */
   async function clearPackets() {
     try { await invoke('clear_packets') } catch (_) {}
+    resetPacketCursor()
     dataStore.setPackets([])
     selectedPacket.value = null
     selectedDetail.value = null

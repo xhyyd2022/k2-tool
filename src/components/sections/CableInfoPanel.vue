@@ -38,13 +38,14 @@ const isStandardFallback = computed(() =>
       </div>
       <div class="cable-hint" v-if="isStandardFallback">无芯片标准</div>
     </div>
-    <div class="info-row">
-      <span class="info-key">VID</span>
-      <span class="info-val mono" :class="{ 'text-muted': dataStore.cableInfo.vid === '--' }">{{ dataStore.cableInfo.vid }}</span>
-    </div>
-    <div class="cable-vendor" v-if="vendorName !== '--'">
-      <Icon icon="mdi:domain" class="vendor-icon" />
-      {{ vendorName }}
+    <div class="cable-meta-row">
+      <div class="cable-vendor" v-if="vendorName !== '--'">
+        <Icon icon="mdi:domain" class="vendor-icon" />
+        {{ vendorName }}
+      </div>
+      <div class="cable-vid mono" :class="{ 'text-muted': dataStore.cableInfo.vid === '--' }">
+        VID {{ dataStore.cableInfo.vid }}
+      </div>
     </div>
     <div class="cable-ver-row">
       <span class="cable-ver">
@@ -60,28 +61,25 @@ const isStandardFallback = computed(() =>
 </template>
 
 <style scoped>
-.box-title { font-size: 11px; font-weight: 600; color: var(--muted); letter-spacing: 0.5px; text-transform: uppercase; margin-bottom: var(--sp-2); }
-.info-box { background: var(--surface-card); border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: var(--sp-3); }
-.info-row { display: flex; justify-content: space-between; align-items: center; padding: 3px 0; border-bottom: 1px solid var(--hairline-soft); }
-.info-row:last-child { border-bottom: none; }
-.info-key { font-size: 12px; color: var(--muted); }
-.info-val { font-size: 12px; color: var(--ink); font-weight: 500; display: flex; align-items: center; gap: 4px; }
+.box-title { font-size: 10px; font-weight: 600; color: var(--muted); letter-spacing: 0.4px; margin-bottom: 4px; }
+.info-box { background: var(--surface-card); border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 9px 12px; box-shadow: var(--shadow-card); }
 
-.cable-spec { margin-bottom: var(--sp-2); }
+.cable-spec { margin-bottom: 5px; }
 .cable-line { font-size: 15px; font-weight: 700; color: var(--ink); font-family: var(--font-mono); display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px; }
 .cable-speed { color: var(--color-voltage); display: flex; align-items: baseline; gap: 4px; }
-.cable-bw { font-size: 10px; font-weight: 500; color: var(--muted); font-family: var(--font-mono); }
 .cable-power { color: var(--color-power); }
-.cable-sep { color: var(--muted-soft); margin: 0 4px; }
+.cable-sep { color: var(--muted-soft); margin: 0 3px; }
 .text-muted { color: var(--muted-soft) !important; }
 .text-standard { opacity: 0.7; }
 .cable-hint { font-size: 10px; color: var(--muted-soft); margin-top: 2px; }
 
-.cable-ver-row { display: flex; gap: var(--sp-4); margin-bottom: var(--sp-2); }
-.cable-ver { display: flex; align-items: center; gap: 4px; }
-.cable-ver-label { font-size: 10px; font-weight: 600; color: var(--muted-soft); text-transform: uppercase; }
-.cable-ver-val { font-size: 12px; color: var(--ink); }
+.cable-meta-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 0; border-top: 1px solid var(--hairline-soft); border-bottom: 1px solid var(--hairline-soft); }
+.cable-vid { font-size: 11px; color: var(--ink); font-weight: 500; margin-left: auto; }
+.cable-vendor { font-size: 11px; color: var(--body); display: flex; align-items: center; gap: 4px; font-weight: 500; }
+.vendor-icon { font-size: 12px; color: var(--muted); }
 
-.cable-vendor { font-size: 11px; color: var(--muted); display: flex; align-items: center; gap: 4px; margin-top: var(--sp-1); }
-.vendor-icon { font-size: 12px; }
+.cable-ver-row { display: flex; gap: var(--sp-4); margin-top: 4px; }
+.cable-ver { display: flex; align-items: center; gap: 4px; }
+.cable-ver-label { font-size: 10px; font-weight: 600; color: var(--muted); }
+.cable-ver-val { font-size: 11px; color: var(--ink); font-weight: 600; }
 </style>
