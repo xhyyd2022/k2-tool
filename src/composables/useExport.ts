@@ -94,8 +94,8 @@ export function useExport() {
   async function importFromFile(): Promise<string | null> {
     const selected = await open({
       multiple: false,
-      filters: [{ name: '数据文件', extensions: ['csv', 'json', 'txt', 'sqlite'] }],
-      title: '导入数据文件',
+      filters: [{ name: 'PD 日志文件', extensions: ['csv', 'txt'] }],
+      title: '导入 PD 日志',
     })
     if (!selected) return null
     try {

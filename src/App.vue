@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, watch } from 'vue'
+import { nextTick, onMounted, onUnmounted, provide, watch } from 'vue'
 import TitleBar from '@/components/layout/TitleBar.vue'
 import Sidebar from '@/components/layout/Sidebar.vue'
 import StatusBar from '@/components/layout/StatusBar.vue'
@@ -7,6 +7,7 @@ import DeviceDialog from '@/components/common/DeviceDialog.vue'
 import ToastContainer from '@/components/common/ToastContainer.vue'
 import { useSettingsStore, useDataStore } from '@/stores'
 import { useHid } from '@/composables/useHid'
+import { THEME_SWITCH_KEY, setThemeWithTransition, type ThemeMode } from '@/utils/themeTransition'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 
@@ -71,25 +72,56 @@ function restoreSessionSnapshot(skipChart: boolean) {
   } catch { /* ignore parse errors */ }
 }
 
-function applyTheme(theme: 'light' | 'dark') {
+let appliedTheme: ThemeMode | null = null
+let switchingViaTransition = false
+
+function applyTheme(theme: ThemeMode) {
   const root = document.documentElement
-  const doApply = () => {
-    root.setAttribute('data-theme', theme)
-    root.style.colorScheme = theme
-    win?.setTheme(theme === 'dark' ? 'dark' : 'light').catch(() => {})
-  }
-  if (document.startViewTransition) {
-    document.startViewTransition(() => doApply())
-  } else {
-    doApply()
-  }
+  if (appliedTheme === theme && root.getAttribute('data-theme') === theme) return
+  appliedTheme = theme
+  root.setAttribute('data-theme', theme)
+  root.style.colorScheme = theme
+  win?.setTheme(theme === 'dark' ? 'dark' : 'light').catch(() => {})
 }
+
+function getTransitionOrigin(e?: MouseEvent): { x: number; y: number } | undefined {
+  if (!e) return undefined
+  if (e.clientX !== 0 || e.clientY !== 0) {
+    return { x: e.clientX, y: e.clientY }
+  }
+  if (e.currentTarget instanceof HTMLElement) {
+    const rect = e.currentTarget.getBoundingClientRect()
+    return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+  }
+  return undefined
+}
+
+function switchTheme(next: ThemeMode, e?: MouseEvent) {
+  if (settingsStore.theme === next) return
+  const origin = getTransitionOrigin(e)
+  setThemeWithTransition(
+    next,
+    (theme) => {
+      switchingViaTransition = true
+      settingsStore.theme = theme
+      applyTheme(theme)
+      void nextTick(() => {
+        switchingViaTransition = false
+      })
+    },
+    origin
+  )
+}
+
+provide(THEME_SWITCH_KEY, switchTheme)
 
 // DevTools 快捷键：仅 debug 模式下可用
 function handleKeyDown(e: KeyboardEvent) {
-  if ((e.key === 'F12' || (e.ctrlKey && e.shiftKey && e.key === 'I')) && settingsStore.debugMode) {
+  if ((e.key === 'F12' || (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'i')) && settingsStore.debugMode) {
     e.preventDefault()
-    invoke('open_devtools', { debugEnabled: true })
+    if (inTauri) {
+      void invoke('open_devtools', { debugEnabled: true }).catch(() => {})
+    }
   }
 }
 
@@ -112,17 +144,19 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  stopSettingsSubscribe()
   if (saveTimer) clearTimeout(saveTimer)
   window.removeEventListener('beforeunload', saveSessionSnapshot)
   document.removeEventListener('keydown', handleKeyDown)
 })
 
 watch(() => settingsStore.theme, (theme) => {
+  if (switchingViaTransition) return
   applyTheme(theme)
 })
 
 // 变更后防抖写入程序根目录 k2-settings.toml
-settingsStore.$subscribe(() => {
+const stopSettingsSubscribe = settingsStore.$subscribe(() => {
   if (!settingsReady) return
   if (saveTimer) clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
@@ -164,6 +198,8 @@ settingsStore.$subscribe(() => {
 
 .app-main {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   overflow: auto;
   padding: var(--sp-3);
 }

@@ -758,18 +758,69 @@ impl DbState {
             return Err("Backup path is empty".into());
         }
         let target = Path::new(trimmed);
-        if let Some(parent) = target.parent() {
-            if !parent.as_os_str().is_empty() && !parent.exists() {
-                std::fs::create_dir_all(parent).map_err(err_str)?;
+        let same_path = match (std::fs::canonicalize(&self.db_path), std::fs::canonicalize(target)) {
+            (Ok(src), Ok(dst)) => src == dst,
+            _ => target == self.db_path.as_path(),
+        };
+        if same_path {
+            return Err("Backup destination cannot be the active database file".into());
+        }
+        let parent = target.parent().filter(|p| !p.as_os_str().is_empty());
+        if let Some(p) = parent {
+            if !p.exists() {
+                std::fs::create_dir_all(p).map_err(err_str)?;
             }
         }
-        if target.exists() {
-            std::fs::remove_file(target).map_err(err_str)?;
-        }
+        let tmp_name = format!(
+            ".{}.{}.tmp",
+            target
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("k2-backup"),
+            Uuid::new_v4().simple()
+        );
+        let tmp_path = match parent {
+            Some(p) => p.join(tmp_name),
+            None => PathBuf::from(tmp_name),
+        };
+        let tmp_str = tmp_path.to_string_lossy().to_string();
+
         self.flush();
         let conn = open_connection(&self.db_path)?;
-        conn.execute("VACUUM INTO ?1", params![trimmed])
-            .map_err(|e| format!("SQLite backup failed: {}", e))?;
+        if let Err(e) = conn.execute("VACUUM INTO ?1", params![tmp_str]) {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(format!("SQLite backup failed: {}", e));
+        }
+        drop(conn);
+        if let Err(e) = std::fs::rename(&tmp_path, target) {
+            if target.exists() {
+                let bak_name = format!(
+                    ".{}.{}.bak",
+                    target
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("k2-backup"),
+                    Uuid::new_v4().simple()
+                );
+                let bak_path = match parent {
+                    Some(p) => p.join(bak_name),
+                    None => PathBuf::from(bak_name),
+                };
+                std::fs::rename(target, &bak_path).map_err(|be| {
+                    let _ = std::fs::remove_file(&tmp_path);
+                    format!("SQLite backup prepare failed: {}", be)
+                })?;
+                if let Err(e2) = std::fs::rename(&tmp_path, target) {
+                    let _ = std::fs::rename(&bak_path, target);
+                    let _ = std::fs::remove_file(&tmp_path);
+                    return Err(format!("SQLite backup rename failed: {}", e2));
+                }
+                let _ = std::fs::remove_file(&bak_path);
+            } else {
+                let _ = std::fs::remove_file(&tmp_path);
+                return Err(format!("SQLite backup rename failed: {}", e));
+            }
+        }
         Ok(())
     }
 }
@@ -777,8 +828,7 @@ impl DbState {
 fn open_connection(path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(path).map_err(|e| format!("SQLite open failed: {}", e))?;
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
+        "PRAGMA synchronous = NORMAL;
          PRAGMA foreign_keys = ON;
          PRAGMA busy_timeout = 5000;",
     )
@@ -787,6 +837,8 @@ fn open_connection(path: &Path) -> Result<Connection, String> {
 }
 
 fn init_schema(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch("PRAGMA journal_mode = WAL;")
+        .map_err(|e| format!("SQLite WAL pragma failed: {}", e))?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_meta (
             key TEXT PRIMARY KEY,
@@ -865,8 +917,6 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
             detail_json TEXT
         );
 
-        CREATE INDEX IF NOT EXISTS idx_packets_session_idx
-            ON pd_packets(session_id, packet_index);
         CREATE INDEX IF NOT EXISTS idx_packets_session_name
             ON pd_packets(session_id, name);
 
@@ -888,6 +938,30 @@ fn init_schema(conn: &Connection) -> Result<(), String> {
         params![SCHEMA_VERSION],
     )
     .map_err(err_str)?;
+
+    // 确保 (session_id, packet_index) 唯一索引（兼容已存在的旧数据库，去重后重建唯一索引）
+    let has_unique_pkt_idx: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master
+             WHERE type = 'index' AND name = 'idx_packets_session_idx'
+               AND sql LIKE 'CREATE UNIQUE INDEX%'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+        > 0;
+    if !has_unique_pkt_idx {
+        conn.execute_batch(
+            "DELETE FROM pd_packets
+             WHERE id NOT IN (
+                 SELECT MIN(id) FROM pd_packets GROUP BY session_id, packet_index
+             );
+             DROP INDEX IF EXISTS idx_packets_session_idx;
+             CREATE UNIQUE INDEX IF NOT EXISTS idx_packets_session_idx
+                 ON pd_packets(session_id, packet_index);",
+        )
+        .map_err(|e| format!("SQLite pd_packets unique index migration failed: {}", e))?;
+    }
     Ok(())
 }
 
@@ -1136,8 +1210,8 @@ fn flush_pending(conn: &Connection, pending: &mut Vec<DbCommand>, stats: &mut Op
                     .as_ref()
                     .and_then(|d| serde_json::to_string(d).ok());
 
-                let _ = tx.execute(
-                    "INSERT INTO pd_packets (
+                let inserted = tx.execute(
+                    "INSERT OR IGNORE INTO pd_packets (
                         session_id, packet_index, recorded_at_ms, rel_time,
                         name, sop, power_role, data_role, spec_rev, summary, raw_hex, detail_json
                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
@@ -1157,9 +1231,11 @@ fn flush_pending(conn: &Connection, pending: &mut Vec<DbCommand>, stats: &mut Op
                     ],
                 );
 
-                if let Some(st) = stats.as_mut().filter(|s| s.session_id == session_id) {
-                    st.packet_count += 1;
-                    dirty_stats = true;
+                if matches!(inserted, Ok(n) if n > 0) {
+                    if let Some(st) = stats.as_mut().filter(|s| s.session_id == session_id) {
+                        st.packet_count += 1;
+                        dirty_stats = true;
+                    }
                 }
             }
             DbCommand::RecordEvent {
@@ -1516,6 +1592,7 @@ mod tests {
                 header: None,
                 pdos: vec![],
                 vdm: None,
+                fields: vec![],
                 summary: "[1] Fixed 5.00 3.00".into(),
                 raw_hex: "FE08E061112C910108".into(),
                 payload_length: 8,
@@ -1575,6 +1652,126 @@ mod tests {
         assert_eq!(info.sample_count, 0);
         assert_eq!(info.packet_count, 0);
         assert_eq!(info.event_count, 0);
+
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pd_packets_dedup_and_backfill_preserve_order_and_count() {
+        let dir = std::env::temp_dir().join(format!("k2_sqlite_dedup_{}", Uuid::new_v4()));
+        let db_path = dir.join("test.db");
+
+        // 模拟旧库（无唯一索引且含重复记录），验证迁移安全
+        {
+            std::fs::create_dir_all(&dir).expect("create temp dir");
+            let conn = open_connection(&db_path).expect("open raw db");
+            conn.execute_batch(
+                "CREATE TABLE sessions (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_uid TEXT NOT NULL UNIQUE,
+                    title TEXT NOT NULL,
+                    device_name TEXT NOT NULL DEFAULT 'WITRN K2',
+                    device_vid INTEGER,
+                    device_pid INTEGER,
+                    device_serial TEXT NOT NULL DEFAULT '',
+                    device_path TEXT NOT NULL DEFAULT '',
+                    started_at TEXT NOT NULL,
+                    started_at_ms INTEGER NOT NULL,
+                    ended_at TEXT,
+                    ended_at_ms INTEGER,
+                    status TEXT NOT NULL DEFAULT 'recording',
+                    recording_mode TEXT NOT NULL DEFAULT 'auto',
+                    app_version TEXT NOT NULL DEFAULT '',
+                    spec_rev TEXT NOT NULL DEFAULT '--',
+                    active_pdo TEXT NOT NULL DEFAULT '--',
+                    cable_json TEXT,
+                    source_json TEXT,
+                    pdos_json TEXT,
+                    sample_count INTEGER NOT NULL DEFAULT 0,
+                    packet_count INTEGER NOT NULL DEFAULT 0,
+                    max_voltage REAL NOT NULL DEFAULT 0,
+                    max_current REAL NOT NULL DEFAULT 0,
+                    max_power REAL NOT NULL DEFAULT 0,
+                    avg_power REAL NOT NULL DEFAULT 0,
+                    energy_wh REAL NOT NULL DEFAULT 0,
+                    notes TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE pd_packets (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    packet_index INTEGER NOT NULL,
+                    recorded_at_ms INTEGER NOT NULL,
+                    rel_time TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    sop TEXT NOT NULL,
+                    power_role TEXT NOT NULL DEFAULT '',
+                    data_role TEXT NOT NULL DEFAULT '',
+                    spec_rev TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL DEFAULT '',
+                    raw_hex TEXT NOT NULL,
+                    detail_json TEXT
+                );
+                CREATE INDEX idx_packets_session_idx ON pd_packets(session_id, packet_index);
+                INSERT INTO sessions (session_uid, title, started_at, started_at_ms)
+                    VALUES ('legacy-uid', 'legacy', '2026-01-01T00:00:00Z', 1);
+                INSERT INTO pd_packets (session_id, packet_index, recorded_at_ms, rel_time, name, sop, raw_hex)
+                    VALUES (1, 1, 10, '00:00.010', 'First', 'SOP', 'AA'),
+                           (1, 1, 11, '00:00.011', 'DuplicateFirst', 'SOP', 'BB');",
+            )
+            .expect("seed legacy db");
+        }
+
+        let db = DbState::open(db_path).expect("open migrated sqlite db");
+        let legacy_pkts = db.load_session_packets(1, None, None).expect("legacy packets");
+        assert_eq!(legacy_pkts.len(), 1);
+        assert_eq!(legacy_pkts[0].name, "First");
+
+        let dev = DeviceInfo {
+            vendor_id: 0x0716,
+            product_id: 0x5060,
+            product_name: "WITRN K2".into(),
+            manufacturer: "WITRN".into(),
+            serial_number: "SN-DEDUP".into(),
+            path: "hid://dedup".into(),
+            connected: true,
+        };
+        let (sid, _) = db.start_session(&dev, "auto").expect("start session");
+
+        let make_pkt = |index: u32, name: &str| ProcessedPacket {
+            index,
+            time: format!("00:00.{:03}", index),
+            name: name.into(),
+            raw: format!("FE{:02X}E0", index),
+            sop: "SOP".into(),
+            summary: name.into(),
+            detail: None,
+        };
+
+        // 回填乱序 + 重复包
+        let mut buffered = vec![
+            make_pkt(3, "PS_RDY"),
+            make_pkt(1, "Source_Capabilities"),
+            make_pkt(2, "Request"),
+        ];
+        buffered.sort_by_key(|p| p.index);
+        for pkt in buffered {
+            db.record_packet(pkt);
+        }
+        // 模拟与实时 HID 线程并发重复写入相同 packet_index
+        db.record_packet(make_pkt(1, "Source_Capabilities_Dup"));
+        db.record_packet(make_pkt(2, "Request_Dup"));
+        db.record_packet(make_pkt(4, "Accept"));
+        db.flush();
+
+        let summary = db.get_session(sid).expect("get session");
+        assert_eq!(summary.packet_count, 4);
+
+        let rows = db.load_session_packets(sid, None, None).expect("load packets");
+        let indices: Vec<u32> = rows.iter().map(|r| r.packet_index).collect();
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(indices, vec![1, 2, 3, 4]);
+        assert_eq!(names, vec!["Source_Capabilities", "Request", "PS_RDY", "Accept"]);
 
         db.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

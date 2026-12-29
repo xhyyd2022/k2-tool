@@ -53,8 +53,8 @@ const gbus = computed(() => {
 
     <!-- 底部说明 -->
     <div class="wire-footer">
-      <p>需搭配专用线组测量套件使用</p>
-      <p>正负极读数为估算值，仅供参考</p>
+      <p>需搭配专用线阻测量套件使用</p>
+      <p>VBUS / GBUS 读数为估算值，仅供参考</p>
     </div>
   </div>
 </template>
@@ -78,28 +78,37 @@ const gbus = computed(() => {
   background: var(--surface-card);
   border: 1px solid var(--hairline);
   border-radius: var(--r-xl);
-  padding: var(--sp-5) var(--sp-8);
+  padding: var(--sp-6) var(--sp-8);
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  max-width: 340px;
+  gap: 8px;
+  max-width: 360px;
   width: 100%;
   box-shadow: var(--shadow-card);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+.wire-hero:hover {
+  border-color: var(--hairline-strong);
+  box-shadow: var(--shadow-hover);
 }
 .wire-hero::before {
   content: '';
   position: absolute;
   top: 0;
-  left: 0;
-  right: 0;
+  left: 24px;
+  right: 24px;
   height: 2px;
-  background: var(--hairline-strong);
+  border-radius: 0 0 2px 2px;
+  background: var(--color-voltage);
+  opacity: 0.7;
 }
 
 .wire-hero .wire-label {
-  font-size: 12px;
-  color: var(--color-voltage);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.4px;
 }
 
 /* ---- 并排小卡片 ---- */
@@ -107,7 +116,7 @@ const gbus = computed(() => {
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: var(--sp-3);
-  max-width: 340px;
+  max-width: 360px;
   width: 100%;
 }
 
@@ -122,6 +131,12 @@ const gbus = computed(() => {
   gap: 4px;
   text-align: center;
   box-shadow: var(--shadow-card);
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+.wire-card:hover {
+  border-color: var(--hairline-strong);
+  box-shadow: var(--shadow-hover);
+  transform: translateY(-1px);
 }
 
 /* ---- 标签 ---- */

@@ -114,6 +114,7 @@ function doClose() { win?.close().catch(() => {}) }
   color: #fff;
 }
 [data-theme='dark'] .win-btn--x:hover {
+  background: #dc2626;
   color: #fff;
 }
 </style>

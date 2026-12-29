@@ -18,13 +18,15 @@ export interface CableInfo {
   length: string
 }
 
-/** 充电头信息（从 Source Capabilities VDM 解析） */
+/** 充电头信息（从 SOP Discover Identity / SCEDB / Manufacturer_Info 解析） */
 export interface SourceInfo {
   vid: string
   pid: string
+  bcd_device?: string
   hw_version: string
   fw_version: string
   product_type: string
   speed: string
   power: string
+  manufacturer?: string
 }

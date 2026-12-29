@@ -58,7 +58,15 @@ fn write_atomic(path: &Path, content: &str) -> Result<(), String> {
                 .map_err(|e| format!("Failed to create settings dir: {}", e))?;
         }
     }
-    let tmp = path.with_extension("toml.tmp");
+    let tmp_name = format!(
+        "k2-settings.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let tmp = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
     std::fs::write(&tmp, content).map_err(|e| format!("Failed to write temp settings: {}", e))?;
     if let Err(e) = std::fs::rename(&tmp, path) {
         let _ = std::fs::remove_file(&tmp);

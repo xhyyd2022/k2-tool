@@ -1,12 +1,70 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useDeviceStore, useDataStore } from '@/stores'
 import { Icon } from '@iconify/vue'
+
+/** USB Type-C 完整建立连接判定阈值（基于实测 K2 读数与 PD 规范） */
+const VBUS_VALID_V = 3.0 // 过滤单边插入或残压（实测单边悬空 VBUS ≤ 0.64V）
+const CC_MIN_V = 0.2     // 过滤 ADC 零点抖动
+const CC_MAX_V = 2.3     // 过滤未接负载的 Rp 开路电压（实测 2.8~3.2V）
+const CC_DEBOUNCE_MS = 250
 
 const deviceStore = useDeviceStore()
 const dataStore = useDataStore()
 const connectionTime = ref('00:00:00')
+const activeCc = ref<'none' | 'cc1' | 'cc2'>('none')
 let timer: ReturnType<typeof setInterval> | null = null
+let ccTimer: ReturnType<typeof setTimeout> | null = null
+let pendingCc: 'none' | 'cc1' | 'cc2' | null = null
+
+function clearCcTimer() {
+  if (ccTimer) {
+    clearTimeout(ccTimer)
+    ccTimer = null
+  }
+  pendingCc = null
+}
+
+function getCcCandidate(voltage: number, cc1: number, cc2: number): 'none' | 'cc1' | 'cc2' {
+  if (voltage < VBUS_VALID_V) return 'none'
+  const c1Valid = cc1 >= CC_MIN_V && cc1 <= CC_MAX_V
+  const c2Valid = cc2 >= CC_MIN_V && cc2 <= CC_MAX_V
+  if (c1Valid && !c2Valid) return 'cc1'
+  if (c2Valid && !c1Valid) return 'cc2'
+  // 双通道同时处于有效区多为热插拔瞬态：保留当前已稳定通道，避免同时点亮或闪烁
+  if (c1Valid && c2Valid) return activeCc.value
+  return 'none'
+}
+
+watch(
+  [
+    () => deviceStore.isConnected,
+    () => dataStore.electrical.voltage,
+    () => dataStore.electrical.cc1,
+    () => dataStore.electrical.cc2,
+  ],
+  ([connected, voltage, cc1, cc2]) => {
+    if (!connected) {
+      clearCcTimer()
+      activeCc.value = 'none'
+      return
+    }
+    const candidate = getCcCandidate(voltage, cc1, cc2)
+    if (candidate === activeCc.value) {
+      clearCcTimer()
+      return
+    }
+    if (candidate === pendingCc) return
+    clearCcTimer()
+    pendingCc = candidate
+    ccTimer = setTimeout(() => {
+      activeCc.value = candidate
+      ccTimer = null
+      pendingCc = null
+    }, CC_DEBOUNCE_MS)
+  },
+  { immediate: true }
+)
 
 function formatDuration(ms: number) {
   const totalSeconds = Math.max(0, Math.floor(ms / 1000))
@@ -31,6 +89,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   if (timer) clearInterval(timer)
+  clearCcTimer()
 })
 </script>
 
@@ -48,8 +107,8 @@ onUnmounted(() => {
     </div>
 
     <div class="sb-cc-group">
-      <span class="sb-cc" :class="deviceStore.isConnected ? (dataStore.electrical.cc1 > 0 ? 'sb-cc--on' : 'sb-cc--idle') : 'sb-cc--off'">CC1</span>
-      <span class="sb-cc" :class="deviceStore.isConnected ? (dataStore.electrical.cc2 > 0 ? 'sb-cc--on' : 'sb-cc--idle') : 'sb-cc--off'">CC2</span>
+      <span class="sb-cc" :class="deviceStore.isConnected ? (activeCc === 'cc1' ? 'sb-cc--on' : 'sb-cc--idle') : 'sb-cc--off'">CC1</span>
+      <span class="sb-cc" :class="deviceStore.isConnected ? (activeCc === 'cc2' ? 'sb-cc--on' : 'sb-cc--idle') : 'sb-cc--off'">CC2</span>
     </div>
 
     <span class="sb-sep"></span>

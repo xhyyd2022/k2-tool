@@ -22,3 +22,10 @@ Thumbs.db
 *.log
 npm-debug.log*
 fix-note.txt
+
+# Local runtime data & settings
+data/
+*.db
+*.db-wal
+*.db-shm
+k2-settings.toml

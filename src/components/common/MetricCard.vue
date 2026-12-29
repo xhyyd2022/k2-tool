@@ -89,22 +89,27 @@ function onClick() {
     ]"
     @click="onClick"
   >
+    <span v-if="variant && variant !== 'default'" class="mc-rail" aria-hidden="true"></span>
     <template v-if="variant === 'handshake' && handshakeParts">
       <div class="mc-head">
-        <div class="mc-label">{{ label }}</div>
+        <span class="mc-label">{{ label }}</span>
         <span v-if="handshakeParts.type" class="mc-badge" :class="handshakeParts.typeClass">{{ handshakeParts.type }}</span>
       </div>
-      <div class="mc-data mono" :class="{ 'text-muted': handshakeParts.data === '--' }" :style="{ color: handshakeParts.data !== '--' ? getTypeColor(handshakeParts.typeClass) : undefined }">{{ handshakeParts.data }}</div>
+      <div
+        class="mc-data mono"
+        :class="{ 'text-muted': handshakeParts.data === '--' }"
+        :style="{ color: handshakeParts.data !== '--' ? getTypeColor(handshakeParts.typeClass) : undefined }"
+      >
+        {{ handshakeParts.data }}
+      </div>
     </template>
     <template v-else>
-      <div class="mc-label">
-        {{ label }}
-        <span v-if="clickable" class="mc-eye" :class="{ 'mc-eye--off': !isActive }">
-          {{ isActive ? '●' : '○' }}
-        </span>
+      <div class="mc-head">
+        <span class="mc-label">{{ label }}</span>
+        <span v-if="clickable" class="mc-state-dot" :class="{ 'mc-state-dot--off': !isActive }" aria-hidden="true"></span>
       </div>
-      <div class="mc-value mono" :style="{ color: isActive ? getColor(variant) : 'var(--muted-soft)' }">
-        {{ value }}
+      <div class="mc-value-row mono" :style="{ color: isActive ? getColor(variant) : 'var(--muted-soft)' }">
+        <span class="mc-value">{{ value }}</span>
         <span class="mc-unit" v-if="unit">{{ unit }}</span>
       </div>
     </template>
@@ -113,109 +118,149 @@ function onClick() {
 
 <style scoped>
 .mc {
+  position: relative;
   background: var(--surface-card);
   border: 1px solid var(--hairline);
   border-radius: var(--r-lg);
-  padding: 9px 11px;
+  padding: 10px 12px 10px 14px;
   display: flex;
   flex-direction: column;
-  gap: 2px;
-  min-height: 54px;
+  justify-content: space-between;
+  gap: 5px;
+  min-height: 62px;
   overflow: hidden;
   user-select: none;
   box-shadow: var(--shadow-card);
+  transition: border-color 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+              box-shadow 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+              transform 0.16s cubic-bezier(0.22, 1, 0.36, 1),
+              opacity 0.16s ease,
+              background 0.16s ease;
 }
 
-/* 可点击卡片 */
+/* 左侧 2px 通道指示线（精密仪表风格，无色框架中的微弱数据锚点） */
+.mc-rail {
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 2.5px;
+  border-radius: 0 2px 2px 0;
+  background: var(--hairline-strong);
+  transition: background 0.18s ease, opacity 0.18s ease, transform 0.18s ease;
+}
+.mc--voltage .mc-rail { background: var(--color-voltage); }
+.mc--current .mc-rail { background: var(--color-current); }
+.mc--power .mc-rail   { background: var(--color-power); }
+.mc--handshake .mc-rail { background: var(--color-handshake); }
+
+/* 可点击卡片微动效 */
 .mc--clickable {
   cursor: pointer;
-  transition: border-color 0.15s, background 0.15s, opacity 0.15s;
 }
 .mc--clickable:hover {
   border-color: var(--hairline-strong);
-  background: var(--surface-hover);
+  box-shadow: var(--shadow-hover);
+  transform: translateY(-1px);
 }
 .mc--clickable:active {
-  background: var(--surface-strong);
+  transform: translateY(0) scale(0.985);
 }
 
-/* 已隐藏状态 */
+/* 已隐藏通道状态 */
 .mc--inactive {
-  opacity: 0.55;
+  opacity: 0.48;
+  background: var(--canvas-soft);
   border-style: dashed;
 }
+.mc--inactive .mc-rail {
+  opacity: 0;
+  transform: scaleY(0.4);
+}
 .mc--inactive:hover {
-  opacity: 0.8;
+  opacity: 0.78;
   border-style: solid;
 }
 
-.mc-label {
-  font-size: 10px;
-  font-weight: 600;
-  color: var(--muted);
-  letter-spacing: 0.4px;
+.mc-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 6px;
 }
 
-/* 可见性指示点 */
-.mc-eye {
-  font-size: 8px;
-  transition: color 0.15s;
-  flex-shrink: 0;
-  line-height: 1;
+.mc-label {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.35px;
+  line-height: 1.2;
 }
-.mc--voltage .mc-eye { color: var(--color-voltage); }
-.mc--current .mc-eye { color: var(--color-current); }
-.mc--power .mc-eye   { color: var(--color-power); }
-.mc-eye--off {
-  color: var(--muted-soft) !important;
-  opacity: 0.6;
+
+/* 通道启用指示点 */
+.mc-state-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  transition: background 0.16s ease, transform 0.16s ease, opacity 0.16s ease;
+}
+.mc--voltage .mc-state-dot { background: var(--color-voltage); }
+.mc--current .mc-state-dot { background: var(--color-current); }
+.mc--power .mc-state-dot   { background: var(--color-power); }
+.mc-state-dot--off {
+  background: var(--muted-soft) !important;
+  opacity: 0.4;
+  transform: scale(0.75);
+}
+
+.mc-value-row {
+  display: flex;
+  align-items: baseline;
+  gap: 3px;
+  min-width: 0;
+  transition: color 0.16s ease;
 }
 
 .mc-value {
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 700;
-  line-height: 1.15;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: color 0.15s;
 }
 
 .mc-unit {
   font-size: 11px;
   font-weight: 500;
   color: var(--muted);
-  margin-left: 2px;
+  flex-shrink: 0;
 }
 
 /* 协议卡片 */
-.mc--handshake { gap: 4px; justify-content: space-between; }
-.mc--handshake .mc-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 4px;
-}
 .mc--handshake .mc-data {
   font-size: 13px;
   font-weight: 700;
   line-height: 1.25;
   color: var(--ink);
+  letter-spacing: -0.01em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-/* 类型徽标（统一使用 CSS 语义变量，亮暗双主题高对比） */
+/* 类型徽标 */
 .mc-badge {
   font-size: 9px;
   font-weight: 700;
-  padding: 1px 5px;
-  border-radius: var(--r-xs);
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
   letter-spacing: 0.2px;
-  line-height: 1.4;
+  line-height: 1.45;
   flex-shrink: 0;
+  transition: background 0.16s ease, color 0.16s ease;
 }
 .badge-fixed      { background: var(--pdo-fixed-bg); color: var(--pdo-fixed-fg); }
 .badge-epr-fixed  { background: var(--pdo-epr-fixed-bg); color: var(--pdo-epr-fixed-fg); }

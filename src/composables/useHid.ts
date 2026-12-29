@@ -20,6 +20,30 @@ let lastPacketVersion = -1
 let lastPacketIndex = 0
 let electricalBusy = false
 let streamBusy = false
+let autoStartingSession = false
+let pendingAutoStart: Promise<void> | null = null
+let sessionEpoch = 0
+let sessionTransitionDepth = 0
+let autoConnecting = false
+
+export function bumpSessionEpoch() {
+  sessionEpoch++
+}
+
+export function beginSessionTransition() {
+  sessionEpoch++
+  sessionTransitionDepth++
+}
+
+export function endSessionTransition() {
+  sessionTransitionDepth = Math.max(0, sessionTransitionDepth - 1)
+}
+
+export async function waitForPendingSessionStart() {
+  if (pendingAutoStart) {
+    await pendingAutoStart
+  }
+}
 
 export function resetPacketCursor() {
   lastPacketVersion = -1
@@ -52,22 +76,17 @@ export function useHid() {
     try {
       const info = await invoke<DeviceInfo>('hid_connect', {
         path: path ?? null,
-        recordingMode: settingsStore.recordingMode,
-        autoSave: settingsStore.autoSaveDb,
       })
       deviceStore.setDevice(info)
+      deviceStore.showDeviceList = false
       errorCount = 0
       lastPacketVersion = -1
       lastPacketIndex = 0
-      if (settingsStore.autoSaveDb) {
-        try {
-          const dbInfo = await invoke<DbInfo>('db_get_info')
-          dataStore.setActiveSession(dbInfo.active_session_id, dbInfo.active_session_uid)
-        } catch {
-          dataStore.setActiveSession(null, null)
-        }
-      } else {
-        dataStore.setActiveSession(null, null)
+      // 连接时暂不创建空会话；仅在真正开始录制（自动模式到达电流阈值或手动点击开始）或自动模式收到新 PD 报文时创建
+      bumpSessionEpoch()
+      dataStore.setActiveSession(null, null)
+      if (settingsStore.recordingMode === 'auto') {
+        dataStore.resumeRecording()
       }
       startReadLoop()
       startPoll()
@@ -81,12 +100,18 @@ export function useHid() {
   async function disconnect(reason = 'device_disconnect') {
     stopReadLoop()
     stopPoll()
-    try { await invoke('hid_disconnect', { reason }) } catch (_) {}
-    deviceStore.disconnect()
-    dataStore.resetLive()
-    dataStore.setActiveSession(null, null)
-    lastPacketVersion = -1
-    lastPacketIndex = 0
+    beginSessionTransition()
+    try {
+      await waitForPendingSessionStart()
+      try { await invoke('hid_disconnect', { reason }) } catch (_) {}
+      deviceStore.disconnect()
+      dataStore.resetLive()
+      dataStore.setActiveSession(null, null)
+      lastPacketVersion = -1
+      lastPacketIndex = 0
+    } finally {
+      endSessionTransition()
+    }
   }
 
   function startReadLoop() {
@@ -128,6 +153,48 @@ export function useHid() {
     if (readTimer) { clearTimeout(readTimer); readTimer = null }
   }
 
+  function ensureActiveSession(trigger: 'recording' | 'pd' = 'recording'): Promise<void> {
+    if (
+      !deviceStore.isConnected
+      || !settingsStore.autoSaveDb
+      || dataStore.activeSessionId !== null
+      || autoStartingSession
+      || sessionTransitionDepth > 0
+    ) {
+      return pendingAutoStart ?? Promise.resolve()
+    }
+
+    autoStartingSession = true
+    const epoch = sessionEpoch
+    const task = (async () => {
+      try {
+        const [id, uid] = await invoke<[number, string]>('db_start_session', {
+          recordingMode: settingsStore.recordingMode,
+        })
+        const aborted =
+          epoch !== sessionEpoch
+          || !deviceStore.isConnected
+          || !settingsStore.autoSaveDb
+          || dataStore.activeSessionId !== null
+          || (trigger === 'recording' && !dataStore.isRecording && dataStore.packets.length === 0)
+          || (trigger === 'pd' && (dataStore.userPaused || dataStore.userStopped || settingsStore.recordingMode !== 'auto'))
+        if (aborted) {
+          await invoke('db_end_session', { reason: 'aborted' }).catch(() => {})
+          return
+        }
+        dataStore.setActiveSession(id, uid)
+      } catch (e) {
+        console.error('Failed to start database session', e)
+      } finally {
+        autoStartingSession = false
+        pendingAutoStart = null
+      }
+    })()
+
+    pendingAutoStart = task
+    return task
+  }
+
   async function refreshElectrical() {
     if (!deviceStore.isConnected || electricalBusy) return
     electricalBusy = true
@@ -141,7 +208,11 @@ export function useHid() {
         const startThreshold = settingsStore.startThreshold || 0
         const delaySeconds = settingsStore.delayPause || 0
         dataStore.addChartPoint(elec, pauseThreshold, startThreshold, settingsStore.recordingMode, delaySeconds)
-        // 默认将每秒采样写入 SQLite（含平滑值、原始值、CC/D+/D-、当前协商档位与录制状态）
+        // 若录制已开始但当前没有活动会话（如自动模式在清除/结束后重新触发电流阈值），自动新建会话
+        if (settingsStore.autoSaveDb && dataStore.isRecording && dataStore.activeSessionId === null) {
+          void ensureActiveSession('recording')
+        }
+        // 默认将每秒采样写入数据库（含平滑值、原始值、CC/D+/D-、当前协商档位与录制状态）
         if (settingsStore.autoSaveDb && dataStore.activeSessionId !== null) {
           const disp = dataStore.electrical
           void invoke('db_record_electrical_sample', {
@@ -157,9 +228,9 @@ export function useHid() {
               d_plus: elec.d_plus,
               d_minus: elec.d_minus,
               active_pdo: dataStore.activePdo || '--',
-              recording_state: dataStore.isRecording
+              recording_state: (dataStore.recordingStatus === 'recording' || dataStore.recordingStatus === 'countdown')
                 ? 'recording'
-                : (dataStore.userPaused || dataStore.recordingPaused ? 'paused' : 'idle'),
+                : (dataStore.recordingStatus === 'paused' ? 'paused' : 'idle'),
             },
           }).catch(() => {})
         }
@@ -198,6 +269,7 @@ export function useHid() {
       const rev = await invoke<string>('get_spec_rev')
       if (rev && rev !== '--') dataStore.setSpecRev(rev)
 
+      let hasNewPackets = false
       // 报文列表增量拉取：避免每次新包都全量序列化整个历史列表
       const packetVersion = await invoke<number>('get_packet_version')
       if (packetVersion !== lastPacketVersion) {
@@ -210,6 +282,7 @@ export function useHid() {
               index: p.index, time: p.time, name: p.name, raw: p.raw, sop: p.sop, detail: p.detail,
             })))
             lastPacketIndex = pkts[pkts.length - 1].index
+            hasNewPackets = true
           } else {
             dataStore.setPackets([])
             lastPacketIndex = 0
@@ -221,6 +294,7 @@ export function useHid() {
               index: p.index, time: p.time, name: p.name, raw: p.raw, sop: p.sop, detail: p.detail,
             })))
             lastPacketIndex = newPkts[newPkts.length - 1].index
+            hasNewPackets = true
           } else if (dataStore.packets.length > 0) {
             // 后端可能执行了 clear_packets，检查是否为空
             const allPkts = await invoke<ProcessedPacket[]>('get_packets')
@@ -232,6 +306,17 @@ export function useHid() {
             lastPacketIndex = 0
           }
         }
+      }
+
+      if (
+        hasNewPackets
+        && settingsStore.recordingMode === 'auto'
+        && !dataStore.userPaused
+        && !dataStore.userStopped
+        && settingsStore.autoSaveDb
+        && dataStore.activeSessionId === null
+      ) {
+        void ensureActiveSession('pd')
       }
     } catch (_) {
     } finally {
@@ -256,21 +341,22 @@ export function useHid() {
     if (streamTimer) { clearInterval(streamTimer); streamTimer = null }
   }
 
-  /** 启动自动连接轮询 — 未连接时每秒检测设备，单设备自动连接 */
+  /** 启动自动连接轮询 — 未连接时每秒检测设备，自动连接第一台接入的设备 */
   function startAutoConnect() {
     stopAutoConnect()
     autoConnectTimer = setInterval(async () => {
-      if (deviceStore.isConnected || deviceStore.isConnecting) return
+      if (autoConnecting || deviceStore.isConnected || deviceStore.isConnecting) return
+      autoConnecting = true
       try {
         const devices = await invoke<DeviceInfo[]>('hid_list_devices')
-        if (devices.length === 1) {
+        if (devices.length >= 1) {
           deviceStore.availableDevices = devices
           await connectDevice(devices[0].path)
-        } else if (devices.length > 1) {
-          deviceStore.availableDevices = devices
-          deviceStore.showDeviceList = true
         }
-      } catch (_) {}
+      } catch (_) {
+      } finally {
+        autoConnecting = false
+      }
     }, 1000)
   }
 
@@ -306,7 +392,7 @@ export function useHid() {
             })
             if (rows && rows.length > 0) {
               const fmt = (ms: number) => {
-                const sec = Math.max(0, Math.floor(ms / 1000))
+                const sec = Math.max(0, Math.round(ms / 1000))
                 const h = Math.floor(sec / 3600)
                 const m = Math.floor((sec % 3600) / 60)
                 const s = sec % 60
@@ -318,6 +404,13 @@ export function useHid() {
               dataStore.chartCurrent = rows.map(r => r.current)
               dataStore.chartPower = rows.map(r => r.power)
               dataStore.chartLabels = rows.map(r => fmt(r.elapsed_ms))
+              dataStore.restoreChartClock(rows[rows.length - 1].elapsed_ms)
+              const lastState = rows[rows.length - 1].recording_state
+              if (settingsStore.recordingMode === 'manual' && lastState === 'recording') {
+                dataStore.startRecording()
+              } else if (settingsStore.recordingMode === 'auto' && lastState === 'paused') {
+                dataStore.pauseRecording()
+              }
               restoredChart = true
             }
           }

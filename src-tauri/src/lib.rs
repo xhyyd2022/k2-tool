@@ -47,6 +47,8 @@ pub fn run() {
             parse_pd_packets,
             export_csv,
             db_get_info,
+            db_start_session,
+            db_end_session,
             db_record_electrical_sample,
             db_record_event,
             db_set_recording_mode,

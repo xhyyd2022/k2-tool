@@ -13,73 +13,161 @@ const negotiated = computed(() => parseHandshake(dataStore.handshakeMode))
 
 /** 数据线功率展示：
  *  - 有 VDM 数据 → 直接显示 cableInfo.power
- *  - 无 VDM 但协商电压 > 5V 且功率 ≤ 60W → 60W 是标准非 e-marker 线缆最大功率
- *  - 5V 以下不显示：可能是无 PD 协议的默认 VBUS */
+ *  - 无 VDM 但协商电压 > 5V 且电流 ≤ 3A 且功率 ≤ 60W → 60W 是标准非 e-marker 线缆最大功率
+ *  - 协商电流 > 3A 说明线缆本身支持 5A eMarker（只是未抓到 SOP' 握手包），不能误标无芯片 60W */
+const isStandardFallback = computed(() =>
+  dataStore.cableInfo.power === '--'
+  && negotiated.value.voltage > 5
+  && negotiated.value.current <= 3
+  && negotiated.value.power > 0
+  && negotiated.value.power <= 60
+)
+
 const displayPower = computed(() => {
   if (dataStore.cableInfo.power !== '--') return dataStore.cableInfo.power
-  if (negotiated.value.voltage > 5 && negotiated.value.power > 0 && negotiated.value.power <= 60) return '60W'
+  if (isStandardFallback.value) return '60W'
   return '--'
 })
-
-/** 无芯片数据，且协议电压 >5V 表明已进行真正的 PD 协商 */
-const isStandardFallback = computed(() =>
-  dataStore.cableInfo.power === '--' && negotiated.value.voltage > 5 && negotiated.value.power > 0 && negotiated.value.power <= 60
-)
 </script>
 
 <template>
   <div class="info-box">
-    <div class="box-title">数据线</div>
-    <div class="cable-spec">
-      <div class="cable-line">
-        <span class="cable-speed" :class="{ 'text-muted': dataStore.cableInfo.speed === '--' }">{{ dataStore.cableInfo.speed }}</span>
-        <span class="cable-sep" v-if="dataStore.cableInfo.speed !== '--' && displayPower !== '--'">/</span>
-        <span class="cable-power" :class="{ 'text-muted': displayPower === '--', 'text-standard': isStandardFallback }">{{ displayPower }}</span>
-      </div>
-      <div class="cable-hint" v-if="isStandardFallback">无芯片标准</div>
-    </div>
-    <div class="cable-meta-row">
-      <div class="cable-vendor" v-if="vendorName !== '--'">
-        <Icon icon="mdi:domain" class="vendor-icon" />
-        {{ vendorName }}
-      </div>
-      <div class="cable-vid mono" :class="{ 'text-muted': dataStore.cableInfo.vid === '--' }">
+    <div class="box-head">
+      <span class="box-title">数据线</span>
+      <span v-if="isStandardFallback" class="cable-tag">标准线缆</span>
+      <span v-else class="cable-vid mono" :class="{ 'text-muted': dataStore.cableInfo.vid === '--' }">
         VID {{ dataStore.cableInfo.vid }}
-      </div>
+      </span>
     </div>
-    <div class="cable-ver-row">
-      <span class="cable-ver">
-        <span class="cable-ver-label">HW</span>
-        <span class="cable-ver-val mono" :class="{ 'text-muted': dataStore.cableInfo.hw_version === '--' }">{{ dataStore.cableInfo.hw_version }}</span>
-      </span>
-      <span class="cable-ver">
-        <span class="cable-ver-label">FW</span>
-        <span class="cable-ver-val mono" :class="{ 'text-muted': dataStore.cableInfo.fw_version === '--' }">{{ dataStore.cableInfo.fw_version }}</span>
-      </span>
+
+    <div class="cable-spec">
+      <template v-if="dataStore.cableInfo.speed !== '--' || displayPower !== '--'">
+        <span v-if="dataStore.cableInfo.speed !== '--'" class="cable-speed mono">{{ dataStore.cableInfo.speed }}</span>
+        <span v-if="dataStore.cableInfo.speed !== '--' && displayPower !== '--'" class="cable-sep">·</span>
+        <span v-if="displayPower !== '--'" class="cable-power mono" :class="{ 'text-standard': isStandardFallback }">{{ displayPower }}</span>
+      </template>
+      <span v-else class="cable-empty mono">--</span>
+    </div>
+
+    <div class="cable-footer">
+      <div class="cable-vendor" :class="{ 'text-muted': vendorName === '--' }">
+        <Icon v-if="vendorName !== '--'" icon="mdi:domain" class="vendor-icon" />
+        <span class="vendor-name">{{ vendorName }}</span>
+      </div>
+      <div class="cable-ver-group mono">
+        <span class="cable-ver">
+          <span class="cable-ver-label">HW</span>
+          <span class="cable-ver-val" :class="{ 'text-muted': dataStore.cableInfo.hw_version === '--' }">{{ dataStore.cableInfo.hw_version }}</span>
+        </span>
+        <span class="cable-ver">
+          <span class="cable-ver-label">FW</span>
+          <span class="cable-ver-val" :class="{ 'text-muted': dataStore.cableInfo.fw_version === '--' }">{{ dataStore.cableInfo.fw_version }}</span>
+        </span>
+      </div>
     </div>
   </div>
 </template>
 
 <style scoped>
-.box-title { font-size: 10px; font-weight: 600; color: var(--muted); letter-spacing: 0.4px; margin-bottom: 4px; }
-.info-box { background: var(--surface-card); border: 1px solid var(--hairline); border-radius: var(--r-lg); padding: 9px 12px; box-shadow: var(--shadow-card); }
+.info-box {
+  background: var(--surface-card);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-lg);
+  padding: 10px 12px;
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.info-box:hover {
+  border-color: var(--hairline-strong);
+  box-shadow: var(--shadow-hover);
+}
 
-.cable-spec { margin-bottom: 5px; }
-.cable-line { font-size: 15px; font-weight: 700; color: var(--ink); font-family: var(--font-mono); display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px; }
-.cable-speed { color: var(--color-voltage); display: flex; align-items: baseline; gap: 4px; }
+.box-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.box-title {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: 0.35px;
+}
+.cable-vid {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--body);
+  background: var(--canvas-soft);
+  border: 1px solid var(--hairline-soft);
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  white-space: nowrap;
+}
+.cable-tag {
+  font-size: 10px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--canvas-soft);
+  border: 1px solid var(--hairline-soft);
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  white-space: nowrap;
+}
+
+.cable-spec {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-height: 24px;
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+}
+.cable-speed { color: var(--color-voltage); }
 .cable-power { color: var(--color-power); }
-.cable-sep { color: var(--muted-soft); margin: 0 3px; }
+.cable-sep { color: var(--hairline-strong); font-weight: 400; font-size: 14px; }
+.cable-empty { color: var(--muted-soft); font-size: 15px; font-weight: 600; }
 .text-muted { color: var(--muted-soft) !important; }
-.text-standard { opacity: 0.7; }
-.cable-hint { font-size: 10px; color: var(--muted-soft); margin-top: 2px; }
+.text-standard { opacity: 0.78; }
 
-.cable-meta-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 3px 0; border-top: 1px solid var(--hairline-soft); border-bottom: 1px solid var(--hairline-soft); }
-.cable-vid { font-size: 11px; color: var(--ink); font-weight: 500; margin-left: auto; }
-.cable-vendor { font-size: 11px; color: var(--body); display: flex; align-items: center; gap: 4px; font-weight: 500; }
-.vendor-icon { font-size: 12px; color: var(--muted); }
+.cable-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-top: 7px;
+  border-top: 1px solid var(--hairline-soft);
+}
+.cable-vendor {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--body);
+}
+.vendor-icon { font-size: 12px; color: var(--muted); flex-shrink: 0; }
+.vendor-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
-.cable-ver-row { display: flex; gap: var(--sp-4); margin-top: 4px; }
-.cable-ver { display: flex; align-items: center; gap: 4px; }
-.cable-ver-label { font-size: 10px; font-weight: 600; color: var(--muted); }
-.cable-ver-val { font-size: 11px; color: var(--ink); font-weight: 600; }
+.cable-ver-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.cable-ver { display: inline-flex; align-items: baseline; gap: 3px; }
+.cable-ver-label { font-size: 10px; font-weight: 500; color: var(--muted); }
+.cable-ver-val { font-size: 11px; font-weight: 600; color: var(--ink); }
 </style>

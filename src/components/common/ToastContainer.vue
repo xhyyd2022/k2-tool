@@ -14,7 +14,7 @@ const iconMap: Record<string, string> = {
 
 <template>
   <Teleport to="body">
-    <div class="toast-container">
+    <div class="toast-container" role="status" aria-live="polite">
       <TransitionGroup name="toast">
         <div
           v-for="t in toasts"
@@ -43,29 +43,58 @@ const iconMap: Record<string, string> = {
 }
 
 .toast-item {
+  --toast-accent: var(--muted-soft);
+  position: relative;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 9px 14px;
+  gap: 10px;
+  padding: 9px 14px 9px 15px;
   border-radius: var(--r-md);
+  background: var(--surface-card);
+  color: var(--ink);
+  border: 1px solid var(--hairline-strong);
+  box-shadow: var(--shadow-hover);
   font-size: 12px;
   font-weight: 500;
-  box-shadow: var(--shadow-hover);
   pointer-events: auto;
-  min-width: 180px;
+  overflow: hidden;
+  min-width: 184px;
   max-width: 340px;
 }
 
-.toast--success { background: #15803d; color: #fff; }
-.toast--warning { background: #b45309; color: #fff; }
-.toast--error   { background: #b91c1c; color: #fff; }
-.toast--info    { background: var(--surface-card); color: var(--ink); border: 1px solid var(--hairline-strong); }
+.toast-item::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--toast-accent);
+}
 
-.toast-icon { flex-shrink: 0; font-size: 18px; }
-.toast-msg  { flex: 1; line-height: 1.4; }
+.toast--success { --toast-accent: var(--semantic-success); }
+.toast--warning { --toast-accent: var(--semantic-warning); }
+.toast--error   { --toast-accent: var(--semantic-error); }
+.toast--info    { --toast-accent: var(--muted-soft); }
 
-.toast-enter-active { transition: all 0.3s ease; }
-.toast-leave-active { transition: all 0.2s ease; }
-.toast-enter-from   { opacity: 0; transform: translateX(40px); }
-.toast-leave-to     { opacity: 0; transform: translateX(40px); }
+.toast-icon { flex-shrink: 0; font-size: 16px; color: var(--toast-accent); }
+.toast-msg  { flex: 1; line-height: 1.4; color: var(--ink); }
+
+.toast-enter-active { transition: opacity 0.22s ease, transform 0.24s cubic-bezier(0.22, 1, 0.36, 1); }
+.toast-leave-active { transition: opacity 0.16s ease, transform 0.16s ease; }
+.toast-move         { transition: transform 0.2s ease; }
+.toast-enter-from   { opacity: 0; transform: translateX(18px); }
+.toast-leave-to     { opacity: 0; transform: translateX(18px); }
+
+@media (prefers-reduced-motion: reduce) {
+  .toast-enter-active,
+  .toast-leave-active,
+  .toast-move {
+    transition: none;
+  }
+  .toast-enter-from,
+  .toast-leave-to {
+    transform: none;
+  }
+}
 </style>

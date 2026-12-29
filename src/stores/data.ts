@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import type { ElectricalData, ParsedPdo, CableInfo, SourceInfo, PacketItem } from '@/types'
 
 /** 电气数据零值 */
@@ -48,6 +48,7 @@ export const useDataStore = defineStore('data', () => {
   const chartPower = ref<number[]>([])
   const chartLabels = ref<string[]>([])
   const chartStartTime = ref<number | null>(null)
+  const chartEpoch = ref(0)
 
   // 原始值（后端最新一帧，仅用于平滑输入，不直接显示）
   const rawElectrical = ref<ElectricalData>({ ...ZERO_ELECTRICAL })
@@ -67,8 +68,19 @@ export const useDataStore = defineStore('data', () => {
   const isRecording = ref(false)
   const manualRecording = ref(false)
   const userPaused = ref(false)
+  const userStopped = ref(false)
   const pauseCountdown = ref(0)
   let pauseCountdownTimer: ReturnType<typeof setInterval> | null = null
+
+  /** 统一的录制状态：idle(待机) / recording(录制中) / countdown(暂停倒计时) / paused(已暂停) */
+  const recordingStatus = computed<'idle' | 'recording' | 'countdown' | 'paused'>(() => {
+    if (isRecording.value) {
+      return pauseCountdown.value > 0 ? 'countdown' : 'recording'
+    }
+    if (userStopped.value) return 'idle'
+    if (userPaused.value || recordingPaused.value) return 'paused'
+    return 'idle'
+  })
 
   // ===== SQLite 会话追踪 =====
   const activeSessionId = ref<number | null>(null)
@@ -81,23 +93,48 @@ export const useDataStore = defineStore('data', () => {
 
   // ----- 录制控制 -----
 
-  /** 开始手动录制 */
+  /** 确保图表时钟已启动（用于手动模式开始或模式切换时保持时间戳有效） */
+  function ensureChartClock() {
+    chartStarted = true
+    if (chartStartTime.value === null) {
+      chartStartTime.value = Date.now()
+    }
+  }
+
+  /** 开始或继续手动录制 */
   function startRecording() {
     isRecording.value = true
     manualRecording.value = true
     userPaused.value = false
+    userStopped.value = false
+    recordingPaused.value = false
+    ensureChartClock()
   }
 
-  /** 停止录制 */
-  function stopRecording() {
+  /** 暂停当前录制（保留当前会话，可继续或结束） */
+  function pauseRecording() {
     isRecording.value = false
     manualRecording.value = false
     userPaused.value = true
+    userStopped.value = false
+    clearPauseCountdown()
+  }
+
+  /** 结束录制并回到待机状态（不触发自动重开，也不显示为已暂停） */
+  function endRecording() {
+    isRecording.value = false
+    manualRecording.value = false
+    userPaused.value = false
+    userStopped.value = true
+    recordingPaused.value = false
+    clearPauseCountdown()
   }
 
   /** 恢复自动录制逻辑 */
   function resumeRecording() {
     userPaused.value = false
+    userStopped.value = false
+    recordingPaused.value = false
   }
 
   // ----- 电气数据更新 -----
@@ -160,6 +197,7 @@ export const useDataStore = defineStore('data', () => {
           if (pauseCountdown.value <= 0) {
             clearPauseCountdown()
             recordingPaused.value = true
+            isRecording.value = false
           }
         }, 1000)
         return true
@@ -217,11 +255,15 @@ export const useDataStore = defineStore('data', () => {
     }
   }
 
-  /** 每秒提交一次图表点：取当前已平滑的值，重置录制/暂停逻辑复用已有 addChartPoint */
+  /** 每秒提交一次图表点：使用漂移补偿对齐整数秒节拍，避免 0:25.3 / 0:31.6 这类抖动 */
   function shouldCommitChart(): boolean {
     const now = Date.now()
-    if (lastCommitTime === 0 || now - lastCommitTime >= 1000) {
+    if (lastCommitTime === 0) {
       lastCommitTime = now
+      return true
+    }
+    if (now - lastCommitTime >= 1000) {
+      lastCommitTime = now - lastCommitTime < 1500 ? lastCommitTime + 1000 : now
       return true
     }
     return false
@@ -247,7 +289,7 @@ export const useDataStore = defineStore('data', () => {
 
     // 自动模式
     if (mode === 'auto') {
-      if (userPaused.value) { isRecording.value = false; return }
+      if (userPaused.value || userStopped.value) { isRecording.value = false; return }
 
       // 尚未开始录制：等待电流首次超过启动阈值
       if (!chartStarted) {
@@ -284,15 +326,16 @@ export const useDataStore = defineStore('data', () => {
     chartLabels.value.push(elapsed)
   }
 
-  /** 秒数 → H:MM:SS.s（不足 1 小时时不显示小时位） */
+  /** 秒数 → MM:SS（超过 1 小时显示 H:MM:SS，整数秒无小数避免 0:60.0 溢出） */
   function formatElapsed(totalSec: number): string {
-    const h = Math.floor(totalSec / 3600)
-    const m = Math.floor((totalSec % 3600) / 60)
-    const s = (totalSec % 60).toFixed(1)
+    const sec = Math.max(0, Math.round(totalSec))
+    const h = Math.floor(sec / 3600)
+    const m = Math.floor((sec % 3600) / 60)
+    const s = sec % 60
     if (h > 0) {
-      return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(4, '0')}`
+      return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
     }
-    return `${m}:${String(s).padStart(4, '0')}`
+    return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`
   }
 
   // ----- 信息设置器 -----
@@ -317,6 +360,13 @@ export const useDataStore = defineStore('data', () => {
 
   // ----- 重置方法 -----
 
+  /** 恢复图表时钟（F5 刷新时依据已载入样本末尾 elapsed_ms 续接时间轴） */
+  function restoreChartClock(lastElapsedMs: number) {
+    chartStarted = true
+    chartStartTime.value = Date.now() - Math.max(0, lastElapsedMs)
+    lastCommitTime = Date.now()
+  }
+
   /** 重置图表数据（保留其他数据） */
   function resetChart() {
     chartVoltage.value = []
@@ -324,6 +374,7 @@ export const useDataStore = defineStore('data', () => {
     chartPower.value = []
     chartLabels.value = []
     chartStartTime.value = null
+    chartEpoch.value++
     smoothedVoltage.value = null
     smoothedCurrent.value = null
     smoothedPower.value = null
@@ -380,6 +431,7 @@ export const useDataStore = defineStore('data', () => {
     isRecording.value = false
     manualRecording.value = false
     userPaused.value = false
+    userStopped.value = false
     clearPauseCountdown()
     recordingPaused.value = false
   }
@@ -406,6 +458,7 @@ export const useDataStore = defineStore('data', () => {
     isRecording.value = false
     manualRecording.value = false
     userPaused.value = false
+    userStopped.value = false
     clearPauseCountdown()
     resetChart()
   }
@@ -413,14 +466,14 @@ export const useDataStore = defineStore('data', () => {
   return {
     // 状态
     electrical, rawElectrical, handshakeMode, specRev, packetCount, pdos, activePdo, activePdoIndex, packets, cableInfo, sourceInfo,
-    chartVoltage, chartCurrent, chartPower, chartLabels, recordingPaused, isRecording, manualRecording, userPaused, pauseCountdown,
+    chartVoltage, chartCurrent, chartPower, chartLabels, chartEpoch, recordingPaused, isRecording, manualRecording, userPaused, userStopped, pauseCountdown, recordingStatus,
     showVoltage, showCurrent, showPower,
     activeSessionId, activeSessionUid,
     // 方法
     updateElectrical, smoothData, publishElectrical, shouldCommitChart, addChartPoint, setHandshake, setSpecRev, setPdos, setActivePdo, setActivePdoIndex, setPackets, appendPackets, setCableInfo, setSourceInfo,
-    setActiveSession,
+    setActiveSession, restoreChartClock, ensureChartClock,
     resetChart, resetCards, resetHome, resetLive, resetPdos, reset,
-    startRecording, stopRecording, resumeRecording,
+    startRecording, pauseRecording, endRecording, resumeRecording,
     toggleVoltage, toggleCurrent, togglePower,
   }
 })

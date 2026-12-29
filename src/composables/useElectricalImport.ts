@@ -2,6 +2,7 @@ import { open } from '@tauri-apps/plugin-dialog'
 import { readTextFile } from '@tauri-apps/plugin-fs'
 import { useDataStore } from '@/stores'
 import { useExport } from './useExport'
+import { useToast } from './useToast'
 
 /**
  * 电气数据导入
@@ -10,6 +11,7 @@ import { useExport } from './useExport'
 export function useElectricalImport() {
   const dataStore = useDataStore()
   const { parseElectricalCsv } = useExport()
+  const toast = useToast()
 
   /** 打开文件选择器，导入电气数据到图表（不影响卡片） */
   async function importElectrical() {
@@ -23,15 +25,21 @@ export function useElectricalImport() {
     try {
       const content = await readTextFile(selected)
       const data = parseElectricalCsv(content)
-      if (data.length === 0) return
+      if (data.length === 0) {
+        toast.warning('无法识别的电气 CSV 格式')
+        return
+      }
 
       dataStore.resetChart()
       dataStore.chartVoltage = data.map(d => d.voltage)
       dataStore.chartCurrent = data.map(d => d.current)
       dataStore.chartPower = data.map(d => d.power)
       dataStore.chartLabels = data.map(d => d.time)
-    } catch { /* ignore read errors */ }
+      toast.success(`已导入 ${data.length} 个电气样本`)
+    } catch (e) {
+      toast.error(`导入失败：${String(e)}`)
+    }
   }
 
-  return { parseElectricalCsv, importElectrical }
+  return { importElectrical }
 }

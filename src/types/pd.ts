@@ -63,9 +63,24 @@ export interface ParsedPdo {
   rdo_detail: RdoDetail | null
 }
 
+/** 通用键值解码字段（Enter_USB / Alert / SCEDB / Manufacturer_Info / Status / PPS_Status / DP 等） */
+export interface KeyValueField {
+  key: string
+  value: string
+  hint?: string
+}
+
+/** DisplayPort Alt Mode 解码详情 */
+export interface DpAltModeDetail {
+  kind: string
+  fields: KeyValueField[]
+}
+
 /** VDM（厂商定义消息）详情 */
 export interface VdmDetail {
   svid: string
+  svdm_version: string
+  obj_pos: number | null
   vdm_type: string
   command: string
   command_type: string
@@ -75,6 +90,9 @@ export interface VdmDetail {
   product: VdmProduct | null
   cable_vdo: VdmCableVdo | null
   ama_vdo: VdmAmaVdo | null
+  svids: string[]
+  modes: string[]
+  dp_detail: DpAltModeDetail | null
 }
 
 /** VDM ID Header */
@@ -83,8 +101,11 @@ export interface VdmIdHeader {
   pid: string
   bcd_device: string
   is_product: boolean
+  usb_host: boolean
+  usb_device: boolean
   modal_op: string
   product_type: string
+  dfp_product_type: string
 }
 
 /** VDM 认证状态 */
@@ -135,6 +156,7 @@ export interface ParsedPdPacket {
   header: PdHeaderDetail | null
   pdos: ParsedPdo[]
   vdm: VdmDetail | null
+  fields: KeyValueField[]
   summary: string
   raw_hex: string
   payload_length: number

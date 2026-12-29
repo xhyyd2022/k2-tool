@@ -179,7 +179,8 @@ pub fn connect(state: &HidState, requested_path: Option<String>) -> Result<Devic
     drop(guard);
     *lock_unpoisoned(&state.current_device) = Some(info.clone());
 
-    // 清空暂存（含 active_pdo，避免重连残留旧协商信息）
+    // 清空暂存（含 active_pdo 与 chunk 重组缓冲，避免重连残留旧协商信息）
+    parser::clear_chunk_buffer();
     *lock_unpoisoned(&state.electrical) = None;
     lock_unpoisoned(&state.packets).clear();
     *lock_unpoisoned(&state.next_packet_index) = 1;
@@ -264,7 +265,14 @@ fn process_frame_bytes(
 
         let request_obj_pos: Option<u8> =
             if packet.message_name == "Request" || packet.message_name == "EPR_Request" {
-                packet.pdos.first().map(|p| p.index)
+                packet.pdos.first().and_then(|p| {
+                    // 过滤硬件噪声/无效填充 RDO（如 0xFFFFFFFF / ObjPos 0 或 15）
+                    if p.raw == "0xFFFFFFFF" || p.raw == "0x00000000" || p.index == 0 || p.index == 15 {
+                        None
+                    } else {
+                        Some(p.index)
+                    }
+                })
             } else {
                 None
             };
@@ -292,25 +300,23 @@ fn process_frame_bytes(
         } else if let Some(obj_pos) = request_obj_pos {
             let pdos_guard = lock_unpoisoned(&state.pdos);
             let next_active = if let Some(matched) = pdos_guard.iter().find(|p| p.index == obj_pos) {
-                if let Some(rdo_pdo) = packet.pdos.first_mut() {
-                    if rdo_pdo.voltage.is_empty() {
-                        rdo_pdo.voltage = matched.voltage.clone();
+                if let Some(rdo) = packet.pdos.first_mut() {
+                    if rdo.voltage.is_empty() {
+                        rdo.voltage = matched.voltage.clone();
                     }
+                    let short_type = matched.pdo_type.replace("SPR ", "").trim().to_string();
+                    let volt = rdo.voltage.replace('-', "~");
+                    let curr = rdo.current.clone();
+                    *lock_unpoisoned(&state.active_pdo_index) = Some(obj_pos);
+                    format!("{} {}V {}A", short_type, volt, curr)
+                } else {
+                    *lock_unpoisoned(&state.active_pdo_index) = None;
+                    selected
                 }
-                let rdo = packet.pdos.first().unwrap();
-                let short_type = matched
-                    .pdo_type
-                    .replace("SPR ", "")
-                    .replace("EPR ", "");
-                let volt = rdo.voltage.replace('-', "~");
-                let curr = rdo.current.clone();
-                *lock_unpoisoned(&state.active_pdo_index) = Some(obj_pos);
-                format!("{} {}V {}A", short_type, volt, curr)
             } else if let Some(rdo) = packet.pdos.first() {
                 let short_type = rdo
                     .pdo_type
                     .replace("SPR ", "")
-                    .replace("EPR ", "")
                     .trim()
                     .to_string();
                 let volt_clean = if rdo.voltage.is_empty() {
@@ -375,17 +381,20 @@ fn process_frame_bytes(
 
         let mut cable_changed: Option<CableInfo> = None;
         let mut source_changed: Option<SourceInfo> = None;
-        if let Some(ref vdm) = packet.vdm {
-            if vdm.command == "Discover Identity" && vdm.vdm_type == "ACK" {
-                if packet_sop == "SOP'" || packet_sop == "SOP''" {
+        if let Some(ref detail_pkt) = processed.detail {
+            if let Some(ref vdm) = detail_pkt.vdm {
+                if vdm.command == "Discover Identity" && vdm.vdm_type == "ACK"
+                    && (packet_sop == "SOP'" || packet_sop == "SOP''")
+                {
                     let info = parser::extract_cable_info(vdm);
                     *lock_unpoisoned(&state.cable_info) = info.clone();
                     cable_changed = Some(info);
-                } else {
-                    let info = parser::extract_source_info(vdm);
-                    *lock_unpoisoned(&state.source_info) = info.clone();
-                    source_changed = Some(info);
                 }
+            }
+            let prev_src = lock_unpoisoned(&state.source_info).clone();
+            if let Some(info) = parser::extract_source_info_from_packet(detail_pkt, &prev_src) {
+                *lock_unpoisoned(&state.source_info) = info.clone();
+                source_changed = Some(info);
             }
         }
 
@@ -450,11 +459,17 @@ pub fn read_and_decode(
     let mut buf = [0u8; INPUT_REPORT_SIZE + 1];
     let mut got_any = false;
 
+    const MAX_DRAIN_FRAMES: usize = 64;
+    let mut drained = 0usize;
     loop {
+        if drained >= MAX_DRAIN_FRAMES {
+            break;
+        }
         let timeout = 0;
         match device.read_timeout(&mut buf, timeout) {
             Ok(len) if len > 0 => {
                 got_any = true;
+                drained += 1;
                 let bytes = if len == INPUT_REPORT_SIZE + 1 {
                     &buf[1..len]
                 } else {
@@ -533,6 +548,14 @@ pub fn clear_packets(state: &HidState) {
     *lock_unpoisoned(&state.next_packet_index) = 1;
     let mut ver = lock_unpoisoned(&state.packet_version);
     *ver = ver.wrapping_add(1);
+    drop(ver);
+    lock_unpoisoned(&state.pdos).clear();
+    *lock_unpoisoned(&state.active_pdo) = "--".into();
+    *lock_unpoisoned(&state.active_pdo_index) = None;
+    *lock_unpoisoned(&state.cable_info) = CableInfo::default();
+    *lock_unpoisoned(&state.source_info) = SourceInfo::default();
+    *lock_unpoisoned(&state.spec_rev) = "--".into();
+    *lock_unpoisoned(&state.start_time) = None;
 }
 
 fn format_relative_time(state: &HidState) -> String {

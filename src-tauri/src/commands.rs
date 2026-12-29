@@ -19,17 +19,9 @@ pub fn hid_list_devices() -> Result<Vec<DeviceInfo>, String> {
 #[command(async)]
 pub fn hid_connect(
     state: tauri::State<'_, HidState>,
-    db: tauri::State<'_, DbState>,
     path: Option<String>,
-    recording_mode: Option<String>,
-    auto_save: Option<bool>,
 ) -> Result<DeviceInfo, String> {
-    let info = hid::connect(state.inner(), path)?;
-    if auto_save.unwrap_or(true) {
-        let mode = recording_mode.unwrap_or_else(|| "auto".into());
-        let _ = db.start_session(&info, &mode);
-    }
-    Ok(info)
+    hid::connect(state.inner(), path)
 }
 
 #[command(async)]
@@ -171,6 +163,58 @@ pub fn export_csv(data: String, path: String) -> Result<(), String> {
 #[command(async)]
 pub fn db_get_info(db: tauri::State<'_, DbState>) -> Result<DbInfo, String> {
     db.get_info()
+}
+
+#[command(async)]
+pub fn db_start_session(
+    state: tauri::State<'_, HidState>,
+    db: tauri::State<'_, DbState>,
+    recording_mode: Option<String>,
+) -> Result<(i64, String), String> {
+    let info = hid::get_device_info(state.inner())
+        .ok_or_else(|| "Device not connected".to_string())?;
+    let mode = recording_mode.unwrap_or_else(|| "auto".into());
+    let created = db.start_session(&info, &mode)?;
+
+    // 同步当前内存中已捕获的握手快照（线缆/充电头/PDO/协商档位），避免延迟建会话丢失初始信息
+    let rev = hid::get_spec_rev(state.inner());
+    let active_pdo = hid::get_active_pdo(state.inner());
+    let cable = hid::get_cable_info(state.inner());
+    let source = hid::get_source_info(state.inner());
+    let pdos = hid::get_pdos(state.inner());
+
+    let rev_opt = (rev != "--" && !rev.is_empty()).then_some(rev);
+    let pdo_opt = (active_pdo != "--" && !active_pdo.is_empty()).then_some(active_pdo);
+    let cable_opt = (cable.vid != "--" || cable.power != "--" || cable.speed != "--").then_some(cable);
+    let source_opt = (source.vid != "--"
+        || source.pid != "--"
+        || source.power != "--"
+        || source.manufacturer != "--")
+        .then_some(source);
+    let pdos_opt = (!pdos.is_empty()).then_some(pdos);
+
+    if rev_opt.is_some()
+        || pdo_opt.is_some()
+        || cable_opt.is_some()
+        || source_opt.is_some()
+        || pdos_opt.is_some()
+    {
+        db.update_snapshot(rev_opt, pdo_opt, cable_opt, source_opt, pdos_opt);
+    }
+
+    // 回填当前内存中已缓冲的 PD 报文（由 (session_id, packet_index) 唯一索引保证幂等去重）
+    let mut buffered_packets = hid::get_packets(state.inner());
+    buffered_packets.sort_by_key(|p| p.index);
+    for pkt in buffered_packets {
+        db.record_packet(pkt);
+    }
+
+    Ok(created)
+}
+
+#[command(async)]
+pub fn db_end_session(db: tauri::State<'_, DbState>, reason: Option<String>) {
+    db.end_active_session(&reason.unwrap_or_else(|| "cleared".into()));
 }
 
 #[command(async)]
